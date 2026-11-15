@@ -435,6 +435,9 @@ form .sub-h:not(:first-child), .stage .sub-h:not(:first-child) { margin-top: 18p
   background: var(--panel, #fff); border: 1px solid var(--line, #dbe3ef);
   border-radius: 12px; box-shadow: 0 12px 40px rgba(15, 23, 42, .25); overflow: hidden;
 }
+/* 作者样式里的 display:flex 会覆盖 UA 的 [hidden]{display:none}，
+   不兜底的话 panel.hidden = true 后面板仍然可见（反馈：待补清单点 ✕ 关不掉）。 */
+.issue-panel[hidden] { display: none; }
 .issue-head {
   display: flex; align-items: center; gap: 10px; padding: 10px 14px;
   background: #eef4ff; border-bottom: 1px solid var(--line, #dbe3ef); font-size: 13.5px;

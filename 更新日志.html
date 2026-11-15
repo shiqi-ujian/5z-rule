@@ -77,10 +77,10 @@
 
 <section class="status-board" id="board">
   <h2>📋 反馈处理状态一览</h2>
-  <div><a class="st done" href="#board-done" title="跳转到「✅ 已修复」区块">✅ 已修复 <b>54</b></a><a class="st pend" href="#board-pend" title="跳转到「⏳ 待确认」区块">⏳ 待确认 <b>4</b></a><a class="st open" href="#board-open" title="跳转到「🆕 待处理」区块">🆕 待处理 <b>0</b></a></div>
+  <div><a class="st done" href="#board-done" title="跳转到「✅ 已修复」区块">✅ 已修复 <b>55</b></a><a class="st pend" href="#board-pend" title="跳转到「⏳ 待确认」区块">⏳ 待确认 <b>4</b></a><a class="st open" href="#board-open" title="跳转到「🆕 待处理」区块">🆕 待处理 <b>0</b></a></div>
 
   <details id="board-done" class="board-sec">
-    <summary>✅ 已修复（54 条）</summary>
+    <summary>✅ 已修复（55 条）</summary>
     <ul class="st-list">
     <li>
       <span class="cl-id">#20260816-225600-99b4</span>
@@ -567,6 +567,15 @@
       
       
       <div class="cl-detail">用户导出 Word 角色卡后反馈 3 点：① 专长表「效果摘要」把「先决条件」行当成效果（如 和平誓言 的摘要只有「先决条件：玩家角色」）——改为跳过先决条件/注释行取正文首段，角色卡/Word/Excel 三处摘要统一（共用 featEffectSummary()）；② 防御等级/豁免/法术豁免 DC/法术攻击没有计入买的魔法物品，车卡器无法可靠判断物品加值——在购物步新增「装备加值」手动输入（…</div>
+    </li>
+    <li>
+      <span class="cl-id">#20261115-205800-9f2a</span>
+      <b>待补清单面板点 ✕ 关不掉（[hidden] 被 .issue-panel 的 display:flex 覆盖）</b>
+      <span class="cl-page">（car.html 车卡器 · 顶部「⚠ 待补」徽标 / 待补清单面板）</span>
+      <span class="cl-date">2026-11-15</span>
+      
+      
+      <div class="cl-detail">用户在手机上点顶部「⚠ 待补 N」打开待补清单后，点右上 ✕ 面板不消失，点任意「前往」也关不掉。根因：car.css 的 .issue-panel 声明了 display:flex，作者样式优先级高于浏览器 UA 的 [hidden]{display:none}，因此前端执行的 panel.hidden = true 只加了属性、元素仍按 flex 渲染（实测 hidden 属性已为 true，…</div>
     </li></ul>
   </details>
   <details id="board-pend" class="board-sec">
@@ -616,6 +625,19 @@
 </section>
 
 <h2 style="margin-top:28px;">📜 历史批次记录</h2>
+
+  <details class="cl-entry">
+    <summary><span class="cl-title">2026-11-15 · v1.65</span><span class="cl-batch-hint">✅1</span></summary>
+    <p class="cl-release">车卡器「待补清单」面板点 ✕ / 前往无法关闭的修复（用户手机实拍视频反馈）。</p>
+    <h3>✅ 已修复（1）</h3><ul>
+    <li class="cl-fix">
+      <span class="cl-id">#20261115-205800-9f2a</span>
+      <b>待补清单面板点 ✕ 关不掉（[hidden] 被 .issue-panel 的 display:flex 覆盖）</b>
+      <span class="cl-page">（car.html 车卡器 · 顶部「⚠ 待补」徽标 / 待补清单面板）</span>
+      <div class="cl-detail">用户在手机上点顶部「⚠ 待补 N」打开待补清单后，点右上 ✕ 面板不消失，点任意「前往」也关不掉。根因：car.css 的 .issue-panel 声明了 display:flex，作者样式优先级高于浏览器 UA 的 [hidden]{display:none}，因此前端执行的 panel.hidden = true 只加了属性、元素仍按 flex 渲染（实测 hidden 属性已为 true，computed display 仍是 flex，面板 366×591 照常显示）。修复：car.css 增加 .issue-panel[hidden] { display: none; } 兜底（与既有的 .guard-bar[hidden] / .pk-pager[hidden] / .pk-chipsub[hidden] 同一模式）——✕ 与「前往」两条关闭路径都走 panel.hidden，一并修好。回归测试：新增 _test-car-issue-panel.mjs（headless Edge + CDP，390×844 手机视口）验证「徽标打开 → ✕ 关闭 → 前往关闭并跳步」，改前 2 项 FAIL、改后 ALL PASS。</div>
+    </li></ul>
+    
+  </details>
 
   <details class="cl-entry">
     <summary><span class="cl-title">2026-11-06 · v1.65</span><span class="cl-batch-hint">✅4</span></summary>

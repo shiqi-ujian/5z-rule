@@ -2,6 +2,19 @@
   "_说明": "网站「更新日志」数据源。agent 每批修复后在此追加 entry，并运行 node 5z_build/gen-changelog.mjs 重新生成 更新日志.html。本文件入库。",
   "entries": [
     {
+      "date": "2026-11-15",
+      "version": "1.65",
+      "release": "车卡器「待补清单」面板点 ✕ / 前往无法关闭的修复（用户手机实拍视频反馈）。",
+      "fixes": [
+        {
+          "id": "20261115-205800-9f2a",
+          "title": "待补清单面板点 ✕ 关不掉（[hidden] 被 .issue-panel 的 display:flex 覆盖）",
+          "detail": "用户在手机上点顶部「⚠ 待补 N」打开待补清单后，点右上 ✕ 面板不消失，点任意「前往」也关不掉。根因：car.css 的 .issue-panel 声明了 display:flex，作者样式优先级高于浏览器 UA 的 [hidden]{display:none}，因此前端执行的 panel.hidden = true 只加了属性、元素仍按 flex 渲染（实测 hidden 属性已为 true，computed display 仍是 flex，面板 366×591 照常显示）。修复：car.css 增加 .issue-panel[hidden] { display: none; } 兜底（与既有的 .guard-bar[hidden] / .pk-pager[hidden] / .pk-chipsub[hidden] 同一模式）——✕ 与「前往」两条关闭路径都走 panel.hidden，一并修好。回归测试：新增 _test-car-issue-panel.mjs（headless Edge + CDP，390×844 手机视口）验证「徽标打开 → ✕ 关闭 → 前往关闭并跳步」，改前 2 项 FAIL、改后 ALL PASS。",
+          "page": "car.html 车卡器 · 顶部「⚠ 待补」徽标 / 待补清单面板"
+        }
+      ]
+    },
+    {
       "date": "2026-11-06",
       "version": "1.65",
       "release": "车卡器 10 项使用反馈修复（网页车卡截图反馈）：子职下拉配色、专长「仅显示当前可选」筛选、车卡步骤顺序、专长数据污染与重复、变体职业、购物同调位、Word 角色卡格式。",

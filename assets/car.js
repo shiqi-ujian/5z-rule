@@ -1,4 +1,4 @@
-/* 5z 车卡 - 前端逻辑
+﻿/* 5z 车卡 - 前端逻辑
  * 数据：assets/card-data/{rules,races,classes,feats}.json（构建时从规则书解析）
  * 流程（v3）：种族 → 职业 → 属性 → 技能 → 专长 → 法术 → 战技 → 程序 → 角色卡 → 购物 → 背景
  */
@@ -264,9 +264,27 @@ function levelUpBonus(attr) {
   const row = levelRow();
   return attr === state.char.majorAttr ? row[2] : row[3];
 }
+// 指定等级时的累计升级属性加值（A7：专长先决条件按「获得该专长时」的角色等级判定）
+function levelUpBonusAt(attr, level) {
+  const L = Math.max(1, Math.min(20, level || 1));
+  const row = rules().levelTable[L - 1];
+  if (!row) return 0;
+  return attr === state.char.majorAttr ? row[2] : row[3];
+}
 function finalAttr(attr) {
   return state.char.base[attr] + (state.char.manual[attr] || 0) + levelUpBonus(attr) + raceBonus(attr);
 }
+// 指定等级时的属性最终值（与 finalAttr 同口径，但用该等级的升级加值）
+function finalAttrAt(attr, level) {
+  return state.char.base[attr] + (state.char.manual[attr] || 0) + levelUpBonusAt(attr, level) + raceBonus(attr);
+}
+// 指定等级时的熟练加值
+function profBonusAt(level) {
+  const L = Math.max(1, Math.min(20, level || 1));
+  const row = rules().levelTable[L - 1];
+  return row ? row[4] : 2;
+}
+function hasFeat(name) { return (state.char.feats || []).includes(name); }
 
 /* ---------- 种族属性加值（自动/半自动） ----------
  * 规则书种族特性里写作「属性值加成：你的感知+2，敏捷+1」；
@@ -358,12 +376,98 @@ function equipBonusOf(key) {
   const v = Number(b[key]);
   return Number.isFinite(v) ? v : 0;
 }
+/* ---------- 防具使用需求（A1，2026-11-13 规则审查） ----------
+ * 规则：装备/常规物品/盔甲与盾牌.txt:7「如果你在没有对应盔甲熟练的情况下穿戴了盔甲，
+ * 或者你的力量未达到盔甲的所需力量要求，你的基础AC等同于不穿盔甲，你也不会获得魔法盔甲的
+ * 增益效果。如果你在没有盾牌熟练的情况下持握了盾牌，或者你的力量未达到盾牌的所需力量要求，
+ * 你的AC不会获得盾牌的加值，也不会获得魔法盾牌的增益效果。」
+ * 防具表（同文件:46-72）：重甲力量需求 15；盾牌力量需求 15；轻甲/中甲无力量需求。
+ */
+const ARMOR_TYPE_LABEL = {
+  naked: '无盔甲', light: '轻甲', medium: '中甲', heavy: '重甲',
+  mage: '法师护甲', monk: '武僧无甲防御', barb: '狂战士无甲防御',
+};
+function armorTypeLabel(type) { return ARMOR_TYPE_LABEL[type] || '无盔甲'; }
+// 该护甲类型的所需力量（5z 只有重甲 15；盾牌另有 15）
+function armorStrengthReq(type) { return type === 'heavy' ? 15 : 0; }
+const SHIELD_STRENGTH_REQ = 15;
+// 职业是否有该护甲类型的熟练项（职业数据缺失时视为不判/不误杀）
+function armorProficient(type) {
+  if (type === 'naked' || type === 'mage' || type === 'monk' || type === 'barb') return true;
+  const k = klass();
+  if (!k || !k.core) return true;
+  const text = String(k.core.armor || '').trim();
+  if (!text) return true;
+  const label = { light: '轻甲', medium: '中甲', heavy: '重甲' }[type];
+  if (!label) return true;
+  return text.includes(label);
+}
+function shieldProficient() {
+  const k = klass();
+  if (!k || !k.core) return true;
+  const text = String(k.core.armor || '').trim();
+  if (!text) return true;
+  return text.includes('盾牌');
+}
+// 防具/盾牌是否实际生效（力量 + 熟练两项使用需求）→ { type, str, armorOk, shieldOk, reasons[] }
+function armorCheck() {
+  const c = state.char;
+  const type = c.armorType || 'naked';
+  const str = finalAttr('力量');
+  const out = { type, str, armorOk: true, shieldOk: !!c.shield, reasons: [] };
+  if (type === 'light' || type === 'medium' || type === 'heavy') {
+    const label = armorTypeLabel(type);
+    if (!armorProficient(type)) {
+      out.armorOk = false;
+      out.reasons.push(`无${label}熟练项：基础 AC 按不穿盔甲计算，魔法${label}增益失效`);
+    }
+    const need = armorStrengthReq(type);
+    if (need && str < need) {
+      out.armorOk = false;
+      out.reasons.push(`力量 ${str} < ${label}需求 ${need}：基础 AC 按不穿盔甲计算，魔法盔甲增益失效`);
+    }
+  }
+  if (c.shield) {
+    if (!shieldProficient()) {
+      out.shieldOk = false;
+      out.reasons.push('无盾牌熟练项：盾牌 +2 与魔法盾牌增益失效');
+    } else if (str < SHIELD_STRENGTH_REQ) {
+      out.shieldOk = false;
+      out.reasons.push(`力量 ${str} < 盾牌需求 ${SHIELD_STRENGTH_REQ}：盾牌 +2 与魔法盾牌增益失效`);
+    }
+  }
+  return out;
+}
+// 生效后的护甲类型（未达使用需求时按无甲）
+function effectiveArmorType() {
+  const chk = armorCheck();
+  return chk.armorOk ? chk.type : 'naked';
+}
+// 因防具/盾牌未生效而被抑制的魔法防具 AC 加值（A1：魔法盔甲/魔法盾牌的增益失效）
+function suppressedMagicArmorAc() {
+  const chk = armorCheck();
+  if (chk.armorOk && chk.shieldOk) return { amount: 0, names: [] };
+  let amount = 0;
+  const names = [];
+  for (const x of (state.char.equipment || [])) {
+    const it = miById(x.id);
+    if (!it) continue;
+    const cat = `${it.sub || ''} ${it.category || ''}`;
+    const isArmor = /盔甲|护甲/.test(cat);
+    const isShield = /盾牌/.test(cat);
+    if (!(isArmor && !chk.armorOk) && !(isShield && !chk.shieldOk)) continue;
+    const m = /AC\s*(?:获得|具有|有)?\s*\+(\d+)/.exec(String(it.text || ''));
+    if (m) { amount += +m[1]; names.push(it.name + ' AC+' + m[1]); }
+  }
+  return { amount, names };
+}
+// 基础 AC（未计入条件性临时生命加成，A8）
 function acValue() {
   const prof = profBonus();
   const dex = finalMod('敏捷');
-  const f = rules().formulas.ac;
+  const type = effectiveArmorType();
   let v = 0;
-  switch (state.char.armorType) {
+  switch (type) {
     case 'naked': v = 8 + prof + dex; break;
     case 'light': v = 10 + prof + dex; break;
     case 'medium': v = 13 + prof + Math.min(2, dex); break;
@@ -373,8 +477,11 @@ function acValue() {
     case 'barb': v = 8 + prof + dex + finalMod('体质'); break;
     default: v = 8 + prof + dex;
   }
-  if (state.char.shield) v += 2;
-  return v + (state.char.armorBonus || 0) + equipBonusOf('ac');
+  const chk = armorCheck();
+  if (chk.shieldOk && state.char.shield) v += 2;
+  const suppressed = suppressedMagicArmorAc().amount;
+  const eqAc = Math.max(0, equipBonusOf('ac') - suppressed);
+  return v + (state.char.armorBonus || 0) + eqAc;
 }
 function saveMod(attr) {
   const saves = klass() ? klass().core.saveList : [];
@@ -383,8 +490,45 @@ function saveMod(attr) {
 function skillMod(skill) {
   const s = DATA.rules.skills.find(x => x.name === skill);
   const mod = finalMod(s.attr);
-  const lv = state.char.skills[skill] || 0;
+  const lv = effectiveSkillLevel(skill);
   return mod + (lv >= 1 ? profBonus() : 0) + (lv >= 2 ? profBonus() : 0);
+}
+/* ---------- 子职附赠熟练项（A4） ----------
+ * 从当前子职特性的正文里解析「获得感知（医药）熟练项，已有熟练则改为专精」这类文本。
+ * 规则例：职业/牧师/生命领域.txt:38-39「附赠熟练项。第1级起，你获得感知（医药）熟练项，已有熟练则改为专精。」
+ * 语义：角色已有该技能熟练 → 升为专精；没有 → 补熟练。该熟练是子职赠送，不占技能配额。
+ */
+let DOMAIN_SKILL_CACHE = { key: '', val: [] };
+function domainSkillGrants() {
+  const c = state.char;
+  const key = [c.classId, c.variant, c.subclass, c.level].join('|');
+  if (DOMAIN_SKILL_CACHE.key === key) return DOMAIN_SKILL_CACHE.val;
+  const out = [];
+  const s = (typeof subclassEntryByName === 'function') ? subclassEntryByName(c.subclass) : null;
+  if (s && Array.isArray(s.features)) {
+    const re = /获得(力量|敏捷|体质|智力|感知)[（(]([^）)]+)[）)]熟练项[，,]?\s*已有熟练则改为专精/g;
+    for (const f of s.features) {
+      if (f && f.level && f.level > (c.level || 1)) continue;
+      const text = String((f && f.text) || '');
+      let m;
+      re.lastIndex = 0;
+      while ((m = re.exec(text))) {
+        out.push({ skill: m[2].trim(), attr: m[1], level: (f && f.level) || 0, source: (c.subclass || '') + '·' + (f.name || '附赠熟练项') });
+      }
+    }
+  }
+  DOMAIN_SKILL_CACHE = { key, val: out };
+  return out;
+}
+// 子职赠送的技能等级（0=无；1=熟练；2=已有熟练→专精）；用户自己的选择优先保留更高值
+function domainSkillLevel(skill) {
+  const g = domainSkillGrants().find(x => x.skill === skill);
+  if (!g) return 0;
+  return (state.char.skills[skill] || 0) >= 1 ? 2 : 1;
+}
+// 生效技能等级（界面/导出统一口径）
+function effectiveSkillLevel(skill) {
+  return Math.max(state.char.skills[skill] || 0, domainSkillLevel(skill));
 }
 function skillQuota() {
   const k = klass();
@@ -399,16 +543,92 @@ function skillChosen() {
   for (const k in state.char.skills) if (state.char.skills[k] >= 1) n++;
   return n;
 }
+/* 额外专长自动推导（A7）：和平誓言 +2、独狼 +2（获得时）+1（第13级起）。
+ * extraFeats 手填值保留，取「手填」与「自动推导」的较大值，避免用户已按旧版手填 5 时被重复计算。 */
+function featAutoExtra() {
+  let n = 0;
+  const feats = state.char.feats || [];
+  if (feats.includes('和平誓言')) n += 2;
+  if (feats.includes('独狼')) n += (state.char.level >= 5 ? 2 : 0) + (state.char.level >= 13 ? 1 : 0);
+  return n;
+}
+function featManualExtra() { return Math.max(0, Math.min(20, +state.char.extraFeats || 0)); }
+function featExtraTotal() { return Math.max(featManualExtra(), featAutoExtra()); }
 function featQuota() {
   const row = levelRow();
-  return row[1] + (state.char.extraFeats || 0);
+  return row[1] + featExtraTotal();
 }
 function featBaseQuota() {
   return levelRow()[1];
 }
 function spellDC() { return 8 + profBonus() + finalMod(state.char.keyAttr) + equipBonusOf('dc'); }
 function spellAttack() { return profBonus() + finalMod(state.char.keyAttr) + equipBonusOf('atk'); }
-function initBonus() { return finalMod('敏捷'); }
+/* ---------- 先攻（A3）：敏捷检定 + 警觉专长的熟练加值 ----------
+ * 规则：基础/回合与动作.txt:18「战斗开始时……掷一次敏捷检定作为自己的先攻」；
+ *      专长/通用专长/泛用性的专长.txt:29-33「警觉：你的先攻检定加上熟练加值」；
+ *      装备/魔法物品/防具/盾牌.txt:139-142「警戒之盾：你的先攻检定和感知（察觉）检定具有优势」。
+ */
+function initBonus() { return finalMod('敏捷') + (hasFeat('警觉') ? profBonus() : 0); }
+// 先攻分解 + 优势来源（盾牌未达力量/熟练需求时，其魔法增益失效 → 不给优势）
+function initBreakdown() {
+  const dex = finalMod('敏捷');
+  const alert = hasFeat('警觉') ? profBonus() : 0;
+  const advSources = [];
+  const lostAdvantage = [];
+  const chk = armorCheck();
+  for (const x of (state.char.equipment || [])) {
+    const it = miById(x.id);
+    if (!it) continue;
+    const text = String(it.text || '');
+    if (!/先攻[^。\n]{0,20}优势/.test(text)) continue;
+    const isShield = /盾牌/.test(`${it.sub || ''} ${it.category || ''}`);
+    if (isShield && !chk.shieldOk) lostAdvantage.push(it.name + '（盾牌未生效，优势失效）');
+    else advSources.push(it.name);
+  }
+  return { dex, alert, total: dex + alert, advSources, lostAdvantage, noSurprise: hasFeat('警觉') };
+}
+function initBreakdownText() {
+  const b = initBreakdown();
+  let s = (b.total >= 0 ? '+' : '') + b.total + `（敏捷${b.dex >= 0 ? '+' : ''}${b.dex}` +
+    (b.alert ? `，警觉+${b.alert}` : '') + '）';
+  if (b.advSources.length) s += '；先攻具有优势（' + b.advSources.join('、') + '）';
+  if (b.lostAdvantage.length) s += '；' + b.lostAdvantage.join('、');
+  if (b.noSurprise) s += '；不会被突袭';
+  return s;
+}
+/* ---------- 专注（A2）：5z 专注豁免 = 施法关键属性豁免 ----------
+ * 规则：基础/属性与技能.txt:531-532（牧师/德鲁伊/契术师/圣武士/游侠=感知）、
+ *      法术/法术规则.txt:91、职业/牧师.txt:320；
+ *      法术风格「凝神」：职业/牧师.txt:329-330「为维持专注进行的感知豁免，获得+2加值」。
+ */
+const FOCUS_ATTR_BY_CLASS = {
+  牧师: '感知', 德鲁伊: '感知', 契术师: '感知', 圣武士: '感知', 游侠: '感知',
+  法师: '智力', 灵能师: '智力', 奇械师: '智力', 吟游诗人: '智力', 召唤师: '智力',
+};
+function focusAttr() {
+  const base = currentBaseClassName();
+  const k = klass();
+  const name = base || (k ? (k.baseName || k.name) : '');
+  if (FOCUS_ATTR_BY_CLASS[name]) return FOCUS_ATTR_BY_CLASS[name];
+  if (ATTRS.includes(state.char.keyAttr)) return state.char.keyAttr;
+  return '感知';
+}
+function focusStyleBonus() { return state.char.style === '凝神' ? 2 : 0; }
+function focusBreakdown() {
+  const attr = focusAttr();
+  const k = klass();
+  const prof = !!(k && Array.isArray(k.core.saveList) && k.core.saveList.includes(attr));
+  return {
+    attr, mod: finalMod(attr), prof, profBonus: prof ? profBonus() : 0,
+    style: focusStyleBonus(), equip: equipBonusOf('save'), total: saveMod(attr) + focusStyleBonus(),
+  };
+}
+function focusLineText() {
+  const b = focusBreakdown();
+  return `${b.attr}豁免 ${b.total >= 0 ? '+' : ''}${b.total}（${b.attr}${b.mod >= 0 ? '+' : ''}${b.mod}` +
+    (b.prof ? `，熟练+${b.profBonus}` : '') + (b.equip ? `，装备+${b.equip}` : '') +
+    (b.style ? `，凝神+${b.style}` : '') + '）';
+}
 // 1 级风格（法术风格/战斗风格）——职业特性里的可选项，需在职业步选择（反馈：法术风格应可选）
 function classStyleFeature(k) {
   if (!k) return null;
@@ -538,6 +758,62 @@ function maxSlotLevel() {
   return Math.max(max, featSlotMaxLevel());
 }
 
+/* ---------- 领域法术（A5，2026-11-13 规则审查） ----------
+ * 数据侧：5z_build/parse-card-data.mjs 从牧师领域页解析 classes[].subclasses[].domainSpells
+ *         （职业等级 → 法术名，1/3/5/7/9/11/13/15/17）。
+ * 规则：职业/牧师.txt:337「当你获得表中所对应的牧师等级时，你将同时习得这些法术。领域法术一旦习得，
+ *       将会一直在你的准备法术列表中，且不计入你的每日准备法术上限。」
+ * 领域法术环阶取法术词条自身环阶（领域表里的「职业等级」不是环阶）。
+ */
+let DOMAIN_SPELL_CACHE = { key: '', val: [] };
+function domainSpellList(level) {
+  const c = state.char;
+  const lv = Math.max(1, Math.min(20, level || c.level || 1));
+  const key = [c.classId, c.variant, c.subclass, lv].join('|');
+  if (DOMAIN_SPELL_CACHE.key === key) return DOMAIN_SPELL_CACHE.val;
+  const s = (typeof subclassEntryByName === 'function') ? subclassEntryByName(c.subclass) : null;
+  const out = [];
+  if (s && Array.isArray(s.domainSpells)) {
+    for (const d of s.domainSpells) {
+      if (!d || !Number.isFinite(+d.level) || +d.level > lv) continue;
+      const sp = DATA.spells.find((x) => x.name === d.name);
+      const ring = sp ? sp.level : Math.min(9, Math.ceil(+d.level / 2));
+      out.push({ level: +d.level, name: d.name, ring });
+    }
+    out.sort((a, b) => a.level - b.level);
+  }
+  DOMAIN_SPELL_CACHE = { key, val: out };
+  return out;
+}
+function domainSpellNames(level) { return domainSpellList(level).map((d) => d.name); }
+// 已准备数量：非领域 N / 上限 ＋ 领域 M 个（领域法术自动准备、不占上限、不重复计数）
+function preparedInfo(level) {
+  const c = state.char;
+  const domain = new Set(domainSpellNames(level));
+  const preparedAll = (c.prepared || []).filter((x) => (c.spells || []).includes(x));
+  const nonDomain = preparedAll.filter((x) => !domain.has(x));
+  const limit = preparedRule() ? preparedLimit() : null;
+  return {
+    preparedAll: preparedAll.length,
+    nonDomain: nonDomain.length,
+    domain: domain.size,
+    limit,
+    text: limit == null ? '' : `${nonDomain.length} / ${limit}（非领域）＋ 领域法术 ${domain.size} 个`,
+  };
+}
+// 展示用已准备判断：领域法术视为自动准备
+function isDisplayPrepared(name) {
+  if (domainSpellNames().includes(name)) return true;
+  return (state.char.prepared || []).includes(name);
+}
+// 技能/法术表显示用：用户已选法术 ∪ 已获得领域法术
+function displaySpellNames(level) {
+  const c = state.char;
+  const out = (c.spells || []).slice();
+  for (const n of domainSpellNames(level)) if (!out.includes(n)) out.push(n);
+  return out;
+}
+
 /* ---------- 职业表配额 / 专长先决条件 ---------- */
 function classLevelRow() {
   const k = klass();
@@ -662,33 +938,53 @@ function allClassFeatureNameSet() {
   }
   return ALL_CLASS_FEATURE_CACHE;
 }
-// 当前职业（含变体）在角色等级是否已获得该特性：true/false；数据无法判断时 null（不误杀）
-function currentClassHasFeature(fname) {
+// 当前职业（含变体）在指定角色等级是否已获得该特性：true/false；数据无法判断时 null（不误杀）
+function currentClassHasFeatureAt(fname, level) {
   const k = klass();
   if (!k) return null;
-  const level = state.char.level;
+  const lv = Math.max(1, Math.min(20, level || state.char.level));
   const pool = [];
   for (const f of k.features || []) if (f && f.name === fname) pool.push(f);
   const b = baseKlass();
   if (b && b !== k) for (const f of b.features || []) if (f && f.name === fname) pool.push(f);
   if (!pool.length) return false;                      // 本职业（含变体）没有该特性
   if (pool.some(f => Array.isArray(f.levels) && f.levels.length)) {
-    return pool.some(f => (f.levels || []).some(l => Number(l) <= level));
+    return pool.some(f => (f.levels || []).some(l => Number(l) <= lv));
   }
   // 旧数据无 levels：用职业表「特性」列反推已获得等级
-  const gained = classTableFeatureNames(k, level);
+  const gained = classTableFeatureNames(k, lv);
   if (gained.includes(fname)) return true;
   const all = classTableFeatureNames(k, 20);
   if (all.includes(fname)) return false;               // 表里有，但要更高等级才获得
   return true;                                         // 表里没列（数据不全）→ 不误杀
 }
-// 已选专长里属于指定分类（category 或合并后的 categories）的个数
+function currentClassHasFeature(fname) {
+  return currentClassHasFeatureAt(fname, state.char.level);
+}
+// 专长分类计数（A7：超魔类别按「真正提供超魔效果的专长」计；
+// 魔力泉涌等「超魔配套专长」原文写明本身并非超魔专长，不能自满足「任意超魔专长」）
+function featIsMetamagic(f) {
+  if (!f) return false;
+  const isCat = f.category === '超魔专长' || (Array.isArray(f.categories) && f.categories.includes('超魔专长'));
+  if (!isCat) return false;
+  return !/先决条件[：:]\s*任意超魔专长/.test(String(f.text || ''));
+}
+// 先决条件里提到的法术（"能够施展“存档加载术Save and Load”"）→ { spell, ring } 或 null
+function spellMentionInCond(t) {
+  const m = /[“"「]([^”"」]+)[”"」]/.exec(String(t || ''));
+  if (!m) return null;
+  const quoted = m[1].trim();
+  const sp = DATA.spells.find((x) => x.name === quoted) ||
+    DATA.spells.find((x) => quoted.startsWith(x.name) && x.name.length >= 2);
+  if (!sp) return null;
+  return { spell: sp, ring: sp.level };
+}
 function selectedFeatCategoryCount(cat) {
   let n = 0;
   for (const fn of state.char.feats || []) {
     const f = DATA.feats.find((x) => x.name === fn);
     if (!f) continue;
-    if (f.category === cat || (Array.isArray(f.categories) && f.categories.includes(cat))) n++;
+    if (cat === '超魔专长' ? featIsMetamagic(f) : (f.category === cat || (Array.isArray(f.categories) && f.categories.includes(cat)))) n++;
   }
   return n;
 }
@@ -698,15 +994,23 @@ function unquoteCond(s) {
     .replace(/^[“”"'‘’「『]+/, '').replace(/[“”"'‘’」』]+$/, '').trim();
 }
 
-// 只对「能确定的先决条件」做判断：属性值、等级、职业/变体、种族、职业特性、专长类别、前置专长；
+// 只对「能确定的先决条件」做判断：属性值、等级、职业/变体、种族、职业特性、专长类别、前置专长、法术；
 // 武器/护甲熟练、阵营、出生地等未知项不误杀。
 // 支持「或」：同一子句内用「或/、」并列的可选项，满足任一即通过（反馈 4498-c）。
-function featPrereqStatus(f) {
+// A7：可选 opts { level, priorFeats:[{name,level}] } —— 按「获得该专长的角色等级」判定；
+//     不传时等价于旧行为（当前等级、全部已选专长视为已获得）。
+function evalFeatPrereq(f, opts) {
+  opts = opts || {};
+  const level = Number.isFinite(opts.level) ? opts.level : state.char.level;
   const line = featPrereqLine(f);
   if (!line) return { blocked: false, reasons: [], line: '' };
   const body = line.replace(/^先决条件[：:]\s*/, '').trim();
   const reasons = [];
-  const known = state.char.feats || [];
+  const prior = Array.isArray(opts.priorFeats)
+    ? opts.priorFeats
+    : (state.char.feats || []).map((n) => ({ name: n, level }));
+  const priorAtLevel = prior.filter((p) => p && p.level <= level);
+  const known = priorAtLevel.map((p) => p.name);
   const curBase = currentBaseClassName();
   const featureSet = allClassFeatureNameSet();
   // 单条原子条件 → { ok, why } ；无法判定返回 null（不误杀）
@@ -717,7 +1021,7 @@ function featPrereqStatus(f) {
     const onlyLv = /只能在\s*(\d+)\s*级(?:时)?选择/.exec(t);
     if (onlyLv) {
       const need = +onlyLv[1];
-      return { ok: state.char.level === need, why: `只能 ${need} 级时选择（当前 ${state.char.level} 级）` };
+      return { ok: level === need, why: `只能 ${need} 级时选择（当前 ${level} 级）` };
     }
     // 职业 / 变体职业："圣武士"「圣武士5级」「恶武士5级」「德鲁伊12级」
     const ca = matchClassAtom(t);
@@ -728,7 +1032,7 @@ function featPrereqStatus(f) {
         return { ok: false, why: `需职业「${ca.name}」（当前 ${kname}）` };
       }
       if (!ca.level) return { ok: true, why: '' };
-      return { ok: state.char.level >= ca.level, why: `需 ${ca.name}${ca.level} 级（当前 ${state.char.level} 级）` };
+      return { ok: level >= ca.level, why: `需 ${ca.name}${ca.level} 级（当前 ${level} 级）` };
     }
     // 种族 / 亚种："人类""真龙""石猴""序位巨人"
     const rn = matchRaceAtom(t);
@@ -742,22 +1046,49 @@ function featPrereqStatus(f) {
     // 属性值
     const am = /(力量|敏捷|体质|智力|感知)\s*(?:值)?\s*(?:至少)?\s*(\d+)/.exec(t);
     if (am) {
-      const need = +am[2], have = finalAttr(am[1]);
+      const need = +am[2], have = finalAttrAt(am[1], level);
       return { ok: have >= need, why: `${am[1]}需 ${need}（当前 ${have}）` };
+    }
+    // 法术先决（A7）："能够施展“存档加载术Save and Load”，并将其作为准备法术或已知法术"
+    // 按 2×法术环阶-1 ≤ 等级，且该职业法术列表（或已获得领域法术）包含该法术判定。
+    const sm = /(?:能够施展|能施展|习得|学会)/.test(t) ? spellMentionInCond(t) : null;
+    if (sm) {
+      const ring = sm.ring;
+      const needLv = ring >= 1 ? 2 * ring - 1 : 1;
+      const list = classSpellList();
+      const inList = !!(list && Object.values(list.lists || {}).some((arr) => (arr || []).includes(sm.spell.name)));
+      const domainHit = domainSpellNames(level).includes(sm.spell.name);
+      if (!inList && !domainHit) return null;   // 无法判定法术列表 → 不误杀
+      return {
+        ok: level >= needLv,
+        why: `需 ${needLv} 级才能施展 ${ring} 环「${sm.spell.name}」（当前 ${level} 级）`,
+      };
     }
     // 职业特性类条件（施法/引导神力/额外攻击/偷袭/狂暴/使用魔法装置/指令点/魂铸武器…）
     const plain = unquoteCond(t);
     const fbase = featureSet.has(plain) ? plain
       : featureSet.has(plain.split(/[·：:]/)[0].trim()) ? plain.split(/[·：:]/)[0].trim() : '';
     if (fbase) {
-      const has = currentClassHasFeature(fbase);
+      const has = currentClassHasFeatureAt(fbase, level);
       if (has === null) return null;
-      return { ok: has, why: has ? '' : `需职业特性「${fbase}」` };
+      return { ok: has, why: has ? '' : `需职业特性「${fbase}」（当前 ${level} 级未获得）` };
+    }
+    // 超魔通用先决（「所有超魔专长都拥有先决条件：至少能施展一个法术」，见 专长/超魔专长.txt:1）
+    if (/至少能施展一个法术/.test(t)) {
+      const hasCast = currentClassHasFeatureAt('施法', level);
+      if (hasCast === null) return null;
+      return { ok: hasCast, why: '需能施展法术（获得「施法」特性）' };
     }
     // 专长类别类条件（任意超魔专长 / 至少一个超魔专长 / 至少一个战技专长）
     if (/^(?:任意|至少一个|拥有至少一个|至少有一个)(超魔|战技)专长$/.test(t)) {
       const cat = /超魔/.test(t) ? '超魔专长' : '战技专长';
-      const n = selectedFeatCategoryCount(cat);
+      let n = 0;
+      for (const p of priorAtLevel) {
+        const pf = DATA.feats.find((x) => x.name === p.name);
+        if (!pf) continue;
+        if (cat === '超魔专长' ? featIsMetamagic(pf)
+          : (pf.category === cat || (Array.isArray(pf.categories) && pf.categories.includes(cat)))) n++;
+      }
       return { ok: n > 0, why: `需至少一个「${cat}」（当前 ${n} 个）` };
     }
     // 习得一个战技：靠战技步（state.char.maneuvers），不是专长
@@ -768,7 +1099,7 @@ function featPrereqStatus(f) {
     if (t === '玩家角色') return { ok: true, why: '' };
     // 一般等级条件（"16级""9级"）：至少 N 级（职业相关等级已在上面的职业分支处理）
     const glm = /^(\d+)\s*级$/.exec(t);
-    if (glm) return { ok: state.char.level >= +glm[1], why: `需 ${+glm[1]} 级（当前 ${state.char.level} 级）` };
+    if (glm) return { ok: level >= +glm[1], why: `需 ${+glm[1]} 级（当前 ${level} 级）` };
     // 前置专长
     const cleaned = plain.replace(/^(拥有|已获得|获得|学会)\s*/, '').replace(/专长$/, '').trim();
     const hit = DATA.feats.find((x) => x.name === cleaned || x.name === plain);
@@ -791,6 +1122,464 @@ function featPrereqStatus(f) {
   }
   return { blocked: reasons.length > 0, reasons, line };
 }
+function featPrereqStatus(f) { return evalFeatPrereq(f, {}); }
+
+/* ============================================================
+ * A7 专长合法获得顺序求解（2026-11-13 规则审查）
+ * ------------------------------------------------------------
+ * 基础槽 = 升级表「专长」列递增点（14 级 → 1/1/3/6/9/12 共 6 个，基础/升级.txt:119-124）；
+ * 额外槽 = 和平誓言（+2，获得时立即）、独狼（获得时 +2，第 13 级起 +1，专长/通用专长/获得专长的专长.txt:5-18）；
+ * 逐个校验先决条件（等级、职业特性、法术、超魔专长类别、前置专长、属性、种族、职业），
+ * 求解成功 → 输出真实获得等级与来源；失败 → 退回「基础槽+额外」标签并列出无法安排的专长。
+ * ============================================================ */
+// 升级表 → 基础专长槽等级列表（如 14 级 [1,1,3,6,9,12]）
+function featBaseSlotLevels(level) {
+  const L = Math.max(1, Math.min(20, level || state.char.level || 1));
+  const table = rules().levelTable || [];
+  const slots = [];
+  let prev = 0;
+  for (let lv = 1; lv <= L; lv++) {
+    const cnt = Number((table[lv - 1] || [])[1]) || 0;
+    for (let i = prev; i < cnt; i++) slots.push(lv);
+    prev = Math.max(prev, cnt);
+  }
+  return slots;
+}
+// 该专长获得时额外生成的专长槽（A7）：[{level, source}]
+function featGrantedSlots(f, gainLevel) {
+  if (!f) return [];
+  const text = String(f.text || '');
+  const out = [];
+  if (/和平誓言/.test(f.name) && /你获得两个其它专长/.test(text)) {
+    out.push({ level: gainLevel, source: '和平誓言' }, { level: gainLevel, source: '和平誓言' });
+  } else if (/独狼/.test(f.name)) {
+    if (gainLevel >= 5) out.push({ level: gainLevel, source: '独狼' }, { level: gainLevel, source: '独狼' });
+    if ((state.char.level || 1) >= 13) out.push({ level: 13, source: '独狼' });
+  } else if (/增援未来/.test(f.name)) {
+    for (let lv = gainLevel + 4; lv <= (state.char.level || 1); lv += 4) out.push({ level: lv, source: '增援未来' });
+  }
+  return out;
+}
+let FEAT_PLAN_CACHE = { key: '', val: null };
+function featPlanStateKey() {
+  const c = state.char;
+  return JSON.stringify([c.classId, c.variant, c.subclass, c.level, c.feats, c.extraFeats,
+    c.base, c.manual, c.majorAttr, c.raceId, c.subrace, c.raceChoice]);
+}
+function featRank(n, f) {
+  if (/和平誓言/.test(n)) return 100;
+  if (/独狼/.test(n)) return 90;
+  const line = featPrereqLine(f);
+  if (line) return 60 + (/神圣干预|存档加载术/.test(line) ? 15 : 0);
+  return 10;
+}
+// 贪心解：返回 { ok, mode, rows, failed, warnings }
+function solveFeatOrder() {
+  const level = Math.max(1, Math.min(20, state.char.level || 1));
+  const feats = (state.char.feats || []).slice();
+  const total = feats.length;
+  const featObj = new Map();
+  for (const n of feats) {
+    featObj.set(n, DATA.feats.find((x) => x.name === n) || { name: n, text: '', category: '' });
+  }
+  const baseSlots = featBaseSlotLevels(level).map((lv) => ({ level: lv, source: '基础' }));
+  const manualBudget = Math.max(0, featManualExtra() - featAutoExtra());
+  let iter = 0;
+  const MAX_ITER = 40000;
+  let solution = null;
+  const assigned = [];
+  const used = new Set();
+  const candidatesFor = (slotLevel) => {
+    const out = [];
+    for (const n of feats) {
+      if (used.has(n)) continue;
+      const f = featObj.get(n);
+      const st = evalFeatPrereq(f, {
+        level: slotLevel,
+        priorFeats: assigned.map((a) => ({ name: a.feat, level: a.level })),
+      });
+      if (!st.blocked) out.push({ n, f, rank: featRank(n, f) });
+    }
+    // 排序：生成额外槽位的专长优先（保证后续槽位存在）；其次先决条件更严格的优先；同级保持选择顺序
+    return out.sort((a, b) => b.rank - a.rank);
+  };
+  const dfs = (slots, manualLeft) => {
+    if (solution) return true;
+    if (++iter > MAX_ITER) return false;
+    if (assigned.length === total) { solution = assigned.slice(); return true; }
+    // 注意：不能按「剩余槽位 < 剩余专长」剪枝——额外槽位会在安排和平誓言/独狼时动态生成。
+    if (slots.length) {
+      const slot = slots[0];
+      const rest = slots.slice(1);
+      for (const cand of candidatesFor(slot.level)) {
+        used.add(cand.n);
+        assigned.push({ feat: cand.n, level: slot.level, source: slot.source });
+        const extra = featGrantedSlots(cand.f, slot.level);
+        const nextSlots = rest.concat(extra).sort((a, b) => a.level - b.level);
+        if (dfs(nextSlots, manualLeft)) return true;
+        assigned.pop();
+        used.delete(cand.n);
+      }
+      // 允许空槽：求解目标是「把全部已选专长安排到合法获得等级」，不要求填满所有槽位
+      // （例：14 级牧师基础槽 6 个 + 额外 5 个，实际 11 个专长；若某槽位等级上无合法专长，
+      //   可留空并把 自我干预/自我存档 放到 12/13 级）
+      if (dfs(rest, manualLeft)) return true;
+      return false;
+    }
+    // 手填额外槽（gain 时点未知 → 按当前等级判定，标签「额外」）
+    if (manualLeft > 0) {
+      for (const cand of candidatesFor(level)) {
+        used.add(cand.n);
+        assigned.push({ feat: cand.n, level, source: '额外（手填）', manual: true });
+        if (dfs([], manualLeft - 1)) return true;
+        assigned.pop();
+        used.delete(cand.n);
+      }
+    }
+    return false;
+  };
+  const solved = dfs(baseSlots.slice(), manualBudget);
+  if (solved && solution) {
+    const rows = solution.slice().sort((a, b) => a.level - b.level || feats.indexOf(a.feat) - feats.indexOf(b.feat));
+    // 防御性复核：每个专长在获得等级当场满足先决条件
+    const failed = [];
+    for (const row of rows) {
+      const st = evalFeatPrereq(featObj.get(row.feat), {
+        level: row.level,
+        priorFeats: rows.filter((r) => r !== row && (r.level < row.level || (r.level === row.level && rows.indexOf(r) < rows.indexOf(row))))
+          .map((r) => ({ name: r.feat, level: r.level })),
+      });
+      if (st.blocked) failed.push({ feat: row.feat, level: row.level, reasons: st.reasons });
+    }
+    const warnings = [];
+    if (failed.length) warnings.push(`专长顺序求解复核未通过：${failed.map((f) => f.feat).join('、')}`);
+    rows.forEach((r) => {
+      r.levelLabel = r.manual ? '额外' : String(r.level);
+      r.sourceText = r.source;
+    });
+    return { ok: !failed.length, mode: failed.length ? 'fallback' : 'solved', rows, failed, warnings, baseSlots, level };
+  }
+  // —— 回退：固定基础槽标签 + 「额外」 ——
+  const rows = feats.map((fn, i) => {
+    const lvl = i < baseSlots.length ? baseSlots[i].level : level;
+    return {
+      feat: fn, level: lvl, manual: i >= baseSlots.length,
+      levelLabel: i < baseSlots.length ? String(lvl) : '额外',
+      sourceText: i < baseSlots.length ? '基础（未求解）' : '额外（未求解）',
+    };
+  });
+  const failed = [];
+  for (const row of rows) {
+    const st = evalFeatPrereq(featObj.get(row.feat), {
+      level: row.level,
+      priorFeats: rows.filter((r) => r.level < row.level || (r.level === row.level && rows.indexOf(r) < rows.indexOf(row)))
+        .map((r) => ({ name: r.feat, level: r.level })),
+    });
+    if (st.blocked) failed.push({ feat: row.feat, level: row.level, reasons: st.reasons });
+  }
+  const warnings = [`专长无法在 ${level} 级内按先决条件合法安排（可能缺少额外专长来源或先决条件不满足）`];
+  if (failed.length) warnings.push('无法安排的专长：' + failed.map((f) => `${f.feat}（${(f.reasons || []).join('；')}）`).join('、'));
+  return { ok: false, mode: 'fallback', rows, failed, warnings, baseSlots, level };
+}
+function featPlan() {
+  const key = featPlanStateKey();
+  if (FEAT_PLAN_CACHE.key === key && FEAT_PLAN_CACHE.val) return FEAT_PLAN_CACHE.val;
+  let plan;
+  try {
+    plan = solveFeatOrder();
+  } catch (e) {
+    plan = {
+      ok: false, mode: 'fallback', rows: [], failed: [], baseSlots: [],
+      warnings: ['专长顺序求解异常：' + (e && e.message ? e.message : e)],
+    };
+  }
+  FEAT_PLAN_CACHE = { key, val: plan };
+  return plan;
+}
+// Word/网页/Excel 共用的专长行：等级、来源、效果摘要
+function featPlanRows() {
+  const plan = featPlan();
+  return {
+    rows: plan.rows.map((r) => {
+      const f = DATA.feats.find((x) => x.name === r.feat);
+      return {
+        level: r.levelLabel, source: r.sourceText, name: r.feat,
+        summary: f ? featEffectSummary(f, 90) : '',
+      };
+    }),
+    warnings: plan.warnings || [],
+    failed: plan.failed || [],
+    ok: !!plan.ok,
+    mode: plan.mode,
+  };
+}
+
+/* ============================================================
+ * A6 越级特性文本过滤（2026-11-13 规则审查）
+ * ------------------------------------------------------------
+ * 数据契约不变（features.json 的 levels 保持原样），只在导出/展示层过滤：
+ *   - 「短标题行（≤25 字、无句读）+ 下一行以『第N级起』开头」且 N > 当前等级 → 整块丢弃；
+ *   - 标题行前一行为「第N级起……」且 N > 当前等级（如生命领域「引导神力：创造生命」）→ 整块丢弃；
+ *   - 同一特性内的升级句（如「第19级起，圣徽中可储存……」「第20级起……」）保留。
+ * 例：14 级牧师主职「引导神力」不得再出现 15 级「引导神力：神国旅行」。
+ * ============================================================ */
+function isFeatureSubTitleLine(line) {
+  const t = String(line == null ? '' : line).trim();
+  if (!t || t.length > 25) return false;
+  if (/[。！？；，、]/.test(t)) return false;
+  if (/^第\s*\d+\s*级/.test(t)) return false;
+  if (/^[·•\-—*]/.test(t)) return false;
+  if (/^\/\//.test(t)) return false;
+  return true;
+}
+function lineLevelStart(line) {
+  const m = /^第\s*(\d+)\s*级/.exec(String(line == null ? '' : line).trim());
+  return m ? +m[1] : 0;
+}
+function stripFutureFeatureBlocks(text, level) {
+  const lv = Math.max(1, Math.min(20, level || state.char.level || 1));
+  const lines = String(text == null ? '' : text).split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (isFeatureSubTitleLine(line)) {
+      const nextLv = lineLevelStart(lines[i + 1]);
+      const prevLv = out.length ? lineLevelStart(out[out.length - 1]) : 0;
+      const blockLv = nextLv || prevLv;
+      if (blockLv > lv) {
+        i++;
+        while (i < lines.length && !isFeatureSubTitleLine(lines[i])) i++;
+        continue;
+      }
+    }
+    out.push(line);
+    i++;
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+// A6 附加：自我干预替换神圣干预（专长/职业专长/牧师专长.txt:28「你失去“神圣干预”特性」）
+function featureTextForDisplay(f, level) {
+  if (!f) return '';
+  if (f.name === '神圣干预' && hasFeat('自我干预')) {
+    return '（已由专长「自我干预」替换并失去；替代特性见专长「自我干预」正文。规则：专长/职业专长/牧师专长.txt:28）';
+  }
+  return stripFutureFeatureBlocks(f.text || '', level || state.char.level);
+}
+
+/* ============================================================
+ * A8 派生资源 / 物品效果自动汇总（2026-11-13 规则审查）
+ * ============================================================ */
+function equipmentItemList() {
+  return (state.char.equipment || []).map((x) => miById(x.id)).filter(Boolean);
+}
+function itemEffectSummary(it, maxLen) {
+  if (!it) return '';
+  const lines = String(it.text || '').split('\n').map((s) => s.trim()).filter(Boolean);
+  const body = lines.slice(1).join(' ').replace(/\s+/g, ' ').trim();
+  const max = maxLen || 110;
+  return body.length > max ? body.slice(0, max) + '…' : body;
+}
+function equipmentEffectSummaries() {
+  return equipmentItemList().map((it) => ({
+    name: it.name, sub: it.sub || '', summary: itemEffectSummary(it, 110),
+  }));
+}
+// 临时生命来源（A8）：神钢战铠 50（长休后）/ 黑铁外壳 10（连续 1 分钟未受伤）；不叠加取最高
+function itemTempHpSources() {
+  const chk = armorCheck();
+  const out = [];
+  for (const it of (state.char.equipment || []).map((x) => miById(x.id)).filter(Boolean)) {
+    const text = String(it.text || '');
+    if (!/临时生命/.test(text)) continue;
+    const m = /(\d+)\s*点临时生命/.exec(text);
+    const isArmor = /盔甲|护甲/.test(`${it.sub || ''} ${it.category || ''}`);
+    const suppressed = isArmor && !chk.armorOk;
+    out.push({
+      name: it.name, amount: m ? +m[1] : 0, suppressed,
+      cond: isArmor ? '着装并完成长休后获得；脱下即消失' : '连续 1 分钟未受伤后获得',
+    });
+  }
+  return out;
+}
+function tempHpMax() {
+  let max = 0;
+  for (const s of itemTempHpSources()) if (!s.suppressed) max = Math.max(max, s.amount);
+  return max;
+}
+function tempHpInfoText() {
+  const list = itemTempHpSources();
+  if (!list.length) return '';
+  const active = list.filter((s) => !s.suppressed);
+  const max = tempHpMax();
+  const parts = active.map((s) => `${s.name} ${s.amount}（${s.cond}）`);
+  const sup = list.filter((s) => s.suppressed).map((s) => `${s.name}（防具未生效，魔法增益失效）`);
+  return (max ? `临时生命 ${max} 点` : '临时生命 0 点') +
+    (parts.length ? '：' + parts.join('；') : '') +
+    (active.length > 1 ? '；多种来源不叠加，取最高' : '') +
+    (sup.length ? '；' + sup.join('；') : '');
+}
+// 拥有临时生命时的 AC 加成（黑铁外壳：+3，无论临时生命来源）
+function conditionalAcBonus() {
+  if (tempHpMax() <= 0) return { bonus: 0, sources: [] };
+  let bonus = 0;
+  const sources = [];
+  for (const it of equipmentItemList()) {
+    const text = String(it.text || '');
+    const m = /拥有临时生命值时[^。\n]{0,40}?AC[^。\n]{0,12}?\+(\d+)/.exec(text);
+    if (m) { bonus += +m[1]; sources.push(it.name); }
+  }
+  return { bonus, sources };
+}
+function acWithTempHp() { return acValue() + conditionalAcBonus().bonus; }
+// 速度修正（A8）：旅行便鞋 +30 尺（未被骑乘时；受伤/威胁性举动后失效到下回合结束）
+function speedItemBonus() {
+  let bonus = 0;
+  const notes = [];
+  for (const it of equipmentItemList()) {
+    const text = String(it.text || '');
+    const m = /加速\s*(\d+)\s*尺/.exec(text) || /速度[^。\n]{0,10}?\+(\d+)\s*尺/.exec(text);
+    if (!m) continue;
+    bonus += +m[1];
+    notes.push(`${it.name} +${m[1]} 尺` + (/受到伤害|威胁性举动/.test(text) ? '（受伤或做出威胁性举动后失效，直到下个回合结束）' : ''));
+  }
+  return { bonus, notes };
+}
+// 特殊感官（A8）：夜视镜 60 尺黑暗视觉等
+function sensesItemList() {
+  const out = [];
+  for (const it of equipmentItemList()) {
+    const text = String(it.text || '');
+    const pairs = [['黑暗视觉', /黑暗视觉[^。；\n]{0,12}?(\d+)\s*尺/], ['盲视', /盲视[^。；\n]{0,12}?(\d+)\s*尺/],
+      ['真实视觉', /真实视觉[^。；\n]{0,12}?(\d+)\s*尺/], ['震颤感知', /震颤感知[^。；\n]{0,12}?(\d+)\s*尺/]];
+    for (const [label, re] of pairs) {
+      const m = re.exec(text);
+      if (m) out.push({ label, value: +m[1], source: it.name });
+    }
+  }
+  return out;
+}
+// 伤害抗性（A8）：物品来源（暗蚀/非魔法等）
+function resistItemList() {
+  const out = [];
+  const chk = armorCheck();
+  for (const it of equipmentItemList()) {
+    const text = String(it.text || '');
+    const m = /对\s*(暗蚀|黯蚀)\s*伤害[^。\n]{0,6}抗性/.exec(text) || /(暗蚀|黯蚀)抗性/.exec(text);
+    if (m) out.push({ type: m[1], source: it.name, cond: '' });
+    if (/非魔法的伤害[^。\n]{0,6}抗性/.test(text) || /对非魔法伤害[^。\n]{0,8}抗性/.test(text)) {
+      const isArmor = /盔甲|护甲/.test(`${it.sub || ''} ${it.category || ''}`);
+      out.push({
+        type: '非魔法伤害', source: it.name,
+        cond: isArmor && !chk.armorOk ? '防具未生效，失效'
+          : '仅当拥有临时生命值时（来自该装备）',
+      });
+    }
+  }
+  return out;
+}
+// 术法点上限（A8）：盈余治疗+2、及时救难+2、魔力泉涌 4/5/6（专长/超魔专长.txt:3）
+function sorceryPointsInfo() {
+  let total = 0;
+  const parts = [];
+  for (const fn of (state.char.feats || [])) {
+    const f = DATA.feats.find((x) => x.name === fn);
+    if (!f) continue;
+    const text = String(f.text || '');
+    const m = /获得\s*(\d+)\s*点术法点/.exec(text);
+    if (!m) continue;
+    let n = +m[1];
+    const ups = [...text.matchAll(/第\s*(\d+)\s*级起[^。\n]{0,12}?变为\s*(\d+)\s*点/g)]
+      .map((x) => [+x[1], +x[2]]).sort((a, b) => a[0] - b[0]);
+    for (const [lv, val] of ups) if ((state.char.level || 1) >= lv) n = val;
+    total += n;
+    parts.push(`${fn} +${n}`);
+  }
+  return { total, parts };
+}
+// 引导神力次数（A8）：14 级 3 次；圣佑护符另有 1 次/日不消耗次数
+function channelDivinityInfo() {
+  const k = klass();
+  if (!k) return null;
+  const f = (k.features || []).find((x) => x && x.name === '引导神力');
+  if (!f) return null;
+  const cn = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5 };
+  let uses = 1;
+  for (const m of String(f.text || '').matchAll(/第(\d+)级起[^。\n]{0,24}?使用([一二两三四五])次/g)) {
+    if ((state.char.level || 1) >= +m[1]) uses = Math.max(uses, cn[m[2]] || 1);
+  }
+  const notes = [];
+  for (const it of equipmentItemList()) {
+    if (/额外引导神力/.test(String(it.text || ''))) notes.push(`${it.name}：额外 1 次/日（不消耗次数），并新增「神圣庇佑」选项`);
+  }
+  return { uses, notes };
+}
+// 维持生命治疗量（A8）：10+5×牧师等级（生命领域）；14 级 = 80
+function sustainLifeInfo() {
+  const s = subclassEntryByName(state.char.subclass);
+  if (!s || !Array.isArray(s.features)) return null;
+  for (const f of s.features) {
+    const text = String((f && f.text) || '');
+    const m = /10\s*\+\s*5\s*×\s*牧师等级/.exec(text);
+    if (m) return { text: '10+5×牧师等级', value: 10 + 5 * (state.char.level || 1) };
+  }
+  return null;
+}
+// 装备效果摘要（A8）：按物品名从 magic-items.json 取正文首段
+function equipmentEffectLines() {
+  const out = [];
+  for (const it of equipmentItemList()) {
+    out.push({ name: it.name, sub: it.sub || '', text: itemEffectSummary(it, 160) });
+  }
+  return out;
+}
+
+/* ============================================================
+ * A10 卡面校验 / 待补（Word 末尾与网页角色卡共用）
+ * ============================================================ */
+function cardValidationIssues() {
+  const c = state.char;
+  const out = [];
+  const add = (msg, step) => out.push({ level: 'warn', step: step || 9, msg });
+  const chk = armorCheck();
+  for (const r of chk.reasons) add(r, 9);
+  // 专长安排
+  const plan = featPlan();
+  if (!plan.ok) {
+    for (const w of plan.warnings || []) add(w, 5);
+    for (const f of (plan.failed || [])) add(`专长「${f.feat}」无法合法安排：${(f.reasons || []).join('；')}`, 5);
+  }
+  // 背景 / 信仰
+  if (!String(c.bgName || '').trim() && !String(c.bgText || '').trim()) add('背景为空：请补背景名称/背景特性（背景提供 2 项技能与 1 门语言）', 11);
+  if (!String(c.faith || '').trim() && /牧师/.test(currentBaseClassName())) add('信仰为空：牧师特性以神祇/哲学理念为判定对象（职业/牧师.txt:320），请补', 11);
+  // 武器
+  const hasWeapon = /武器|剑|锤|弓|弩|矛|杖|匕首|斧|刀|枪/.test(String(c.items || '')) ||
+    equipmentItemList().some((it) => /武器/.test(`${it.sub || ''} ${it.category || ''}`));
+  if (!hasWeapon) add('未登记武器：新手大礼包可免费获得一把熟练武器（基础/升级.txt:169-178）', 10);
+  // 物品效果
+  const eqCount = (c.equipment || []).length;
+  if (eqCount) {
+    const noText = equipmentItemList().filter((it) => !itemEffectSummary(it, 20)).length;
+    if (noText) add(`有 ${noText} 件魔法物品未收录效果文本（魔法物品.json 无正文）`, 10);
+  }
+  // 领域法术 / 准备数
+  if (domainSpellNames().length) {
+    const info = preparedInfo();
+    if (info.limit != null && info.nonDomain < info.limit) {
+      add(`非领域已准备 ${info.nonDomain} / ${info.limit}：领域法术 ${info.domain} 个已自动准备、不占上限，可再补 ${info.limit - info.nonDomain} 个自选法术`, 6);
+    }
+  }
+  // 专长效果全文占位
+  if ((c.feats || []).length) add('专长完整效果区为空白占位：建议从规则书复制粘贴，或删除占位行', 5);
+  // 同调
+  try {
+    const cap = clampAttuneSlots(c.attuneSlots);
+    const used = equipmentItemList().filter((it) => it.attune).length;
+    if (used > cap) add(`同调位超限：已同调 ${used} / 上限 ${cap}`, 10);
+  } catch (e) { /* 忽略 */ }
+  return out;
+}
+function cardValidationText() { return cardValidationIssues().map((x) => x.msg); }
 
 /* ---------- 数据加载 ---------- */
 // 加载顺序：car.html 已通过 <script> 引入 card-data.js（file:// 直开可用）。
@@ -925,8 +1714,8 @@ function stepIssues(n) {
       }
       const pr = preparedRule();
       if (pr && !pr.balls) {
-        const prepN = (c.prepared || []).filter(x => c.spells.includes(x)).length;
-        if (prepN < preparedLimit()) warn(`已准备法术 ${prepN} / ${preparedLimit()}（可准备至上限）`);
+        const _pi = preparedInfo();
+        if (_pi.nonDomain < preparedLimit()) warn(`已准备法术 ${_pi.nonDomain} / ${preparedLimit()}（非领域；领域法术自动准备 ${_pi.domain} 个，不占上限）`);
       }
       if (!c.spells.length) warn('尚未选择任何法术');
       break;
@@ -946,6 +1735,10 @@ function stepIssues(n) {
 function allIssues() {
   let out = [];
   for (let i = 1; i <= 11; i++) out = out.concat(stepIssues(i));
+  // A10：卡面校验/待补项（力量不足、背景/信仰空白、无武器、专长安排失败等）并入待补清单
+  try {
+    for (const v of cardValidationIssues()) out.push({ level: v.level, step: v.step || 9, msg: v.msg });
+  } catch (e) { /* 数据未就绪（首屏）时忽略 */ }
   return out;
 }
 function issueSummary() {
@@ -1694,23 +2487,27 @@ function renderSkills() {
   const paint = () => {
     const chosen = skillChosen();
     const quota = skillQuota();
+    const _grants = domainSkillGrants();
     count.innerHTML = `已选熟练 <b class="${chosen > quota ? 'over' : ''}">${chosen}</b> / ${quota} 项
-      <span style="color:var(--sub)">（职业 ${k ? k.core.skillsCount || 0 : 0} + 背景 2 + 智力额外 ${Math.max(0, quota - 2 - (k ? k.core.skillsCount || 0 : 0))}）</span>
-      ${chosen < quota ? `<span class="warn" style="margin-left:8px">还需选 ${quota - chosen} 项</span>` : chosen === quota ? `<span class="good" style="margin-left:8px">已选满 ✓</span>` : ''}`;
+      <span style="color:var(--sub)">（职业 ${k ? k.core.skillsCount || 0 : 0} + 背景 2 + 智力额外 ${Math.max(0, quota - 2 - (k ? k.core.skillsCount || 0 : 0))}${_grants.length ? ' ＋ 子职附赠 ' + _grants.length : ''}）</span>
+      ${chosen < quota ? `<span class="warn" style="margin-left:8px">还需选 ${quota - chosen} 项</span>` : chosen === quota ? `<span class="good" style="margin-left:8px">已选满 ✓</span>` : ''}
+      ${_grants.length ? `<div class="f-hint" style="margin-top:4px">子职附赠熟练项：${_grants.map(x => esc(x.skill) + '（' + esc(x.source) + '，已有熟练→专精，不占配额）').join('、')}</div>` : ''}`;
     list.innerHTML = '';
     for (const s of DATA.rules.skills) {
-      const lv = c.skills[s.name] || 0;
+      const userLv = c.skills[s.name] || 0;
+      const lv = effectiveSkillLevel(s.name);
+      const grant = _grants.find(x => x.skill === s.name);
       const fixed = k && k.core.skillsFixed && k.core.skillsFixed.includes(s.name);
       const classOpt = classOpts.includes(s.name);
       const row = el('div', 'skill-row');
-      row.innerHTML = `<span class="s-name">${esc(s.name)}${fixed ? ' <span title="职业固定">★</span>' : classOpt ? ' <span title="本职业可选" style="color:var(--acc)">✓</span>' : ''}</span>
+      row.innerHTML = `<span class="s-name">${esc(s.name)}${fixed ? ' <span title="职业固定">★</span>' : classOpt ? ' <span title="本职业可选" style="color:var(--acc)">✓</span>' : ''}${grant ? ' <span title="子职附赠熟练项" style="color:var(--acc)">◇</span>' : ''}</span>
         <span class="s-attr">${s.attr}</span>
         <span class="s-mod">${skillMod(s.name) >= 0 ? '+' : ''}${skillMod(s.name)}
-          ${lv === 1 ? '<span style="color:var(--good)">（熟练）</span>' : lv === 2 ? '<span style="color:var(--acc)">（专精）</span>' : ''}</span>
+          ${lv === 1 ? '<span style="color:var(--good)">（熟练）</span>' : lv === 2 ? '<span style="color:var(--acc)">（专精）</span>' : ''}${grant ? `<span style="color:var(--acc);font-size:12px">（${esc(grant.source)}）</span>` : ''}</span>
         <span class="s-toggle">
-          <button type="button" data-lv="0" class="${lv === 0 ? 'sel' : ''}">无</button>
-          <button type="button" data-lv="1" class="${lv === 1 ? 'sel' : ''}">熟练</button>
-          <button type="button" data-lv="2" class="${lv === 2 ? 'sel' : ''}">专精</button>
+          <button type="button" data-lv="0" class="${userLv === 0 ? 'sel' : ''}">无</button>
+          <button type="button" data-lv="1" class="${userLv === 1 ? 'sel' : ''}">熟练</button>
+          <button type="button" data-lv="2" class="${userLv === 2 ? 'sel' : ''}">专精</button>
         </span>`;
       row.querySelector('.s-toggle').addEventListener('click', (e) => {
         const b = e.target.closest('button[data-lv]');
@@ -1740,7 +2537,7 @@ function renderFeats() {
   stage().appendChild(quota);
   const tools = el('div', 'feat-tools');
   tools.innerHTML = `<label class="f-check"><input type="checkbox" id="feat-only-ok"> 仅显示当前可选</label>
-    <span class="f-hint">额外专长数量（来自独狼、和平誓言、"获得专长的专长"等能力）</span>
+    <span class="f-hint">额外专长数量（手填；自动推导：和平誓言 +2、独狼 +3，留 0 也可）</span>
     <input type="number" id="feat-extra" min="0" max="20" value="${c.extraFeats || 0}" style="width:80px">`;
   stage().appendChild(tools);
   const selBox = el('div', 'sel-box sticky');
@@ -1792,7 +2589,9 @@ function renderFeats() {
   window.__CAR_FEATLIST__ = () => picker.filtered().map(x => x.name);
   const paintSel = () => {
     const max = featQuota(), base = featBaseQuota();
-    quota.innerHTML = `本等级基础专长 <b>${base}</b> 个${c.extraFeats ? ` + 额外 <b>${c.extraFeats}</b>` : ''}，共 <b>${max}</b> 个，已选 <b class="${c.feats.length > max ? 'over' : ''}">${c.feats.length}</b> 个。`;
+    const auto = featAutoExtra();
+    quota.innerHTML = `本等级基础专长 <b>${base}</b> 个${auto ? ` + 自动额外 <b>${auto}</b>（和平誓言/独狼）` : ''}${featManualExtra() && featManualExtra() !== auto ? ` + 手填额外 <b>${featManualExtra()}</b>` : ''}，共 <b>${max}</b> 个，已选 <b class="${c.feats.length > max ? 'over' : ''}">${c.feats.length}</b> 个。
+      <span style="color:var(--sub)">（当前额外专长取「手填 ${featManualExtra()}」与「自动推导 ${auto}」的较大值；已选专长会自动求解合法获得等级）</span>`;
     selBox.innerHTML = c.feats.length
       ? `<div class="sel-box-title">已选专长（<b>${c.feats.length}</b> 个）：</div>
          <div class="sel-chips">${c.feats.map(fn =>
@@ -1944,10 +2743,11 @@ function renderSpells() {
     }
   }
   if (prepRule) {
+    const _dom = domainSpellList();
     gHtml += `<div class="prep-notice" style="margin-top:8px;padding:10px 12px;border:1px solid #f0b429;border-left:4px solid #f0b429;border-radius:8px;background:rgba(240,180,41,.10)">
       <b>⚑ 准备施法者：本职业选完法术后，还需要逐个标记「已准备」才能当日施放。</b><br>
       操作：在下方法术列表中，把要准备的法术右侧的「<b>准备</b>」按钮点一下（按钮会变成「✓ 已准备」）。<br>
-      可准备上限 = <b>${esc(preparedLimitText())}</b>；只能准备已获得法术位的法术（当前最高 <b>${maxSlotLevel()} 环</b>）。</div>`;
+      可准备上限 = <b>${esc(preparedLimitText())}</b>；只能准备已获得法术位的法术（当前最高 <b>${maxSlotLevel()} 环</b>）。${_dom.length ? `<br><b>子职领域法术（自动准备、不占上限）：</b>${_dom.map(d => `${esc(d.name)}（${d.ring}环）`).join('、')}　共 ${_dom.length} 个。` : ''}</div>`;
   }
   g.innerHTML = gHtml;
   stage().appendChild(g);
@@ -1988,6 +2788,12 @@ function renderSpells() {
     containers: { toolbar: pkToolbar, chips: pkChips, list: pkList, detail: pkDetail, pager: pkPager },
     itemHtml: (s) => {
       const sel = c.spells.includes(s.name);
+      const isDomain = domainSpellNames().includes(s.name);
+      if (isDomain) {
+        return `<div class="pk-i-name">${esc(s.name)} <span class="pk-tag pk-tag-prep">领域·自动准备</span></div>
+          <div class="pk-i-sub">${lvLabel(s.level)} · ${esc(schoolLabel(s))} · 不计入准备上限</div>
+          <div class="pk-i-acts"><span style="font-size:12px;color:var(--sub)">领域法术自动加入准备列表</span></div>`;
+      }
       const isPrep = prepRule && (c.prepared || []).includes(s.name);
       const canPrep = prepRule && s.level >= 1 && s.level <= maxSlotLevel();
       return `<div class="pk-i-name">${esc(s.name)}${isPrep ? ' <span class="pk-tag pk-tag-prep">已准备</span>' : ''}</div>
@@ -2014,9 +2820,11 @@ function renderSpells() {
     },
   });
 
-  // 已选法术面板 + 计数
+  // 已选法术面板 + 计数（A5：领域法术单列、自动准备、不计入准备上限）
   const paintSel = () => {
-    const prepN = (c.prepared || []).filter(x => c.spells.includes(x)).length;
+    const _dom = domainSpellList();
+    const _prep = preparedInfo();
+    const prepN = _prep.nonDomain;
     const lvSum = spellLevelSummary();
     const q = spellQuotaInfo();
     const lv0 = selectedSpellObjs().filter(sp => sp.level === 0).length;
@@ -2025,8 +2833,8 @@ function renderSpells() {
       q.cantrips != null ? `戏法 <b class="${lv0 > q.cantrips ? 'over' : lv0 < q.cantrips ? 'warn' : 'good'}">${lv0}</b> / ${q.cantrips}` : '',
       q.known != null ? `已知法术 <b class="${lvN > q.known ? 'over' : lvN < q.known ? 'warn' : 'good'}">${lvN}</b> / ${q.known}` : '',
     ].filter(Boolean).join(' · ');
-    cnt.innerHTML = `已选法术 <b>${c.spells.length}</b> 个（共 ${spells.length} 个可选）${lvSum ? `：${lvSum}` : ''}${quotaTxt ? ` ｜ 配额：${quotaTxt}` : ''}${prepRule ? ` · 已准备 <b class="${prepRule.balls ? '' : (prepN > preparedLimit() ? 'over' : '')}">${prepN}</b> / ${prepRule.balls ? '不限' : preparedLimit()} 个` : ''}。`;
-    if (c.spells.length) {
+    cnt.innerHTML = `已选法术 <b>${c.spells.length}</b> 个（共 ${spells.length} 个可选）${lvSum ? `：${lvSum}` : ''}${quotaTxt ? ` ｜ 配额：${quotaTxt}` : ''}${prepRule ? ` · 已准备 <b class="${prepRule.balls ? '' : (prepN > preparedLimit() ? 'over' : '')}">${prepN}</b> / ${prepRule.balls ? '不限' : preparedLimit()}（非领域）${_dom.length ? ` ＋ 领域 <b>${_dom.length}</b> 个` : ''}` : ''}。`;
+    if (c.spells.length || _dom.length) {
       const groups = {};
       for (const n of c.spells) {
         const sp = DATA.spells.find(s => s.name === n);
@@ -2039,8 +2847,9 @@ function renderSpells() {
           `<span class="sel-grp"><b class="sel-grp-lv">${esc(lv)}</b>` +
           groups[lv].map(n =>
             `<button type="button" class="sel-chip${(c.prepared || []).includes(n) ? ' prep' : ''}" data-f="${esc(n)}">${esc(n)}${(c.prepared || []).includes(n) ? ' ✓' : ''} ✕</button>`).join('') +
-          `</span>`).join('') + `</div>`;
-      selBox.querySelectorAll('.sel-chip').forEach(b => b.addEventListener('click', () => {
+          `</span>`).join('') + `</div>` +
+        (_dom.length ? `<div class="sel-box-title" style="margin-top:6px">子职领域法术（自动准备，不计入准备上限）：</div><div class="sel-chips">${_dom.map(d => `<span class="sel-chip" style="cursor:default">${esc(d.name)}（${d.ring}环）</span>`).join('')}</div>` : '');
+      selBox.querySelectorAll('.sel-chip[data-f]').forEach(b => b.addEventListener('click', () => {
         const n = b.dataset.f;
         c.spells = c.spells.filter(x => x !== n);
         c.prepared = (c.prepared || []).filter(x => x !== n);
@@ -2072,8 +2881,9 @@ function renderSpells() {
       }
     } else if (act === 'prep') {
       const lim = preparedLimit();
-      if (!prepRule.balls && lim != null && (c.prepared || []).filter(x => c.spells.includes(x)).length >= lim) {
-        toast(`已准备法术已达上限（${lim} 个）；请先取消准备其它法术。`);
+      const _info = preparedInfo();
+      if (!prepRule.balls && lim != null && _info.nonDomain >= lim) {
+        toast(`已准备法术已达上限（非领域 ${lim} 个，领域法术另计）；请先取消准备其它法术。`);
         return;
       }
       if (!c.spells.includes(n)) c.spells.push(n);
@@ -2632,6 +3442,14 @@ function renderSheet() {
       ${strictOn() ? '<p class="muted" style="margin-top:6px">严格模式：有错误时导出会被阻止；可在顶部关闭严格模式。</p>' : ''}
     </div>`);
   }
+  // —— 卡面校验 / 待补（A10：与 Word 末尾同源） ——
+  const _val = cardValidationIssues();
+  sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec pending-box">
+    <h3>卡面校验 / 待补（${_val.length} 项）</h3>
+    ${_val.length ? `<ul class="pending-list" style="list-style:none;padding:0">${_val.map(i =>
+      `<li class="pending-item warn" style="cursor:default">${esc(i.msg)}</li>`).join('')}</ul>`
+      : '<p class="muted">未发现卡面待补项 ✓</p>'}
+  </div>`);
 
   // —— 属性 ——
   const saveRows = ATTRS.map(a => {
@@ -2664,16 +3482,27 @@ function renderSheet() {
       `</table></div>` : ''}
   </div>`);
 
-  // —— 战斗数据 ——
+  // —— 战斗数据（A1/A2/A3/A8：AC 校验、专注属性、先攻分解、速度/感官汇总） ——
+  const _acTemp = conditionalAcBonus();
+  const _chk = armorCheck();
+  const _focus = focusBreakdown();
+  const _senseParts = [];
+  const rt = __raceSensesText();
+  if (rt) _senseParts.push(rt);
+  _senseParts.push(...sensesItemList().map(x => `${x.label} ${x.value} 尺（${x.source}）`));
   sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec"><h3>战斗数据</h3>
     <div class="kvs">
-      <div class="kv"><span class="k">防御等级 AC</span><span class="v">${acValue()}</span></div>
+      <div class="kv"><span class="k">防御等级 AC</span><span class="v"><b>${acValue()}</b>${_acTemp.bonus ? `（有临时生命值时 ${acWithTempHp()}）` : ''}</span></div>
       <div class="kv"><span class="k">AC 来源</span><span class="v">${esc(acSourceName())}</span></div>
-      <div class="kv"><span class="k">先攻</span><span class="v">${initBonus() >= 0 ? '+' : ''}${initBonus()}</span></div>
+      <div class="kv"><span class="k">先攻</span><span class="v">${esc(initBreakdownText())}</span></div>
+      <div class="kv"><span class="k">专注</span><span class="v">${esc(_focus.attr)}豁免 ${_focus.total >= 0 ? '+' : ''}${_focus.total}（${_focus.attr}${_focus.mod >= 0 ? '+' : ''}${_focus.mod}${_focus.prof ? '，熟练+' + _focus.profBonus : ''}${_focus.equip ? '，装备+' + _focus.equip : ''}${_focus.style ? '，凝神+' + _focus.style : ''}）</span></div>
+      <div class="kv"><span class="k">临时生命</span><span class="v">${esc(tempHpInfoText() || '—')}</span></div>
       <div class="kv"><span class="k">法术豁免 DC</span><span class="v">${spellDC()}</span></div>
       <div class="kv"><span class="k">法术攻击加值</span><span class="v">${spellAttack() >= 0 ? '+' : ''}${spellAttack()}</span></div>
       <div class="kv"><span class="k">施法关键属性</span><span class="v">${c.keyAttr}</span></div>
-      ${rSpeed ? `<div class="kv"><span class="k">速度</span><span class="v">${esc(rSpeed.text.slice(0, 46))}</span></div>` : ''}
+      <div class="kv"><span class="k">速度</span><span class="v">${esc(speedSummaryText() || '—')}</span></div>
+      <div class="kv"><span class="k">特殊感官</span><span class="v">${esc(_senseParts.filter(Boolean).join('、') || '—')}</span></div>
+      ${_chk.reasons.length ? `<div class="kv"><span class="k" style="color:var(--warn)">防具校验</span><span class="v" style="color:var(--warn)">${esc(_chk.reasons.join('；'))}</span></div>` : ''}
     </div>
   </div>`);
 
@@ -2688,31 +3517,36 @@ function renderSheet() {
       </div>`);
   }
 
-  // —— 技能 ——
+  // —— 技能（A4：子职附赠熟练项 → 已有熟练习升为专精，不占技能配额） ——
   const skillGroups = [['力量系', ['运动', '威吓']], ['敏捷系', ['体操', '巧手', '隐匿']],
     ['智力系', ['奥秘', '灵能', '历史', '调查', '自然', '宗教', '表演']],
     ['感知系', ['医药', '洞悉', '察觉', '求生', '交涉']]];
+  const _skillGrants = domainSkillGrants();
   const skillRows = skillGroups.map(([g, names]) =>
     `<tr><th rowspan="${names.length}">${g}</th>` +
     names.map((n, i) => {
-      const lv = c.skills[n] || 0;
+      const lv = effectiveSkillLevel(n);
+      const grant = _skillGrants.find(x => x.skill === n);
+      const state = lv === 2 ? '专精' : lv === 1 ? '熟练' : '—';
       return `${i ? '</tr><tr>' : ''}<td>${n}</td><td>${skillMod(n) >= 0 ? '+' : ''}${skillMod(n)}</td>
-        <td>${lv === 1 ? '熟练' : lv === 2 ? '专精' : '—'}</td>`;
+        <td>${state}${grant ? ' <span class="muted">（' + esc(grant.source) + '）</span>' : ''}</td>`;
     }).join('') + '</tr>').join('');
-  sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec"><h3>技能（${skillChosen()} / ${skillQuota()}）</h3>
+  sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec"><h3>技能（${skillChosen()} / ${skillQuota()}${_skillGrants.length ? ' ＋ 子职附赠 ' + _skillGrants.length : ''}）</h3>
     <table><tr><th>分类</th><th>技能</th><th>总值</th><th>状态</th></tr>${skillRows}</table>
     <p class="muted" style="margin-top:6px">注意：规则书技能为 17 项（感知系：医药/洞悉/察觉/求生/交涉）。
+    ${_skillGrants.length ? `子职附赠熟练项：${_skillGrants.map(x => esc(x.skill) + '（' + esc(x.source) + '）').join('、')}，不占技能配额。<br>` : ''}
     Excel 导出为自研模板，直接采用规则书 17 项，无需映射。</p>
   </div>`);
 
-  // —— 专长 ——
-  sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec"><h3>专长（${c.feats.length} / ${featQuota()}）</h3>
-    ${c.feats.length ? `<table><tr><th>等级</th><th>名称</th><th>效果摘要</th></tr>` +
-      c.feats.map((fn, i) => {
-        const f = DATA.feats.find(x => x.name === fn);
-        const lv = [1, 1, 3, 6, 9, 12, 15, 18][i] || '';
-        return `<tr><td>${lv}</td><td><b>${esc(fn)}</b></td><td>${f ? esc(featEffectSummary(f, 60)) : ''}</td></tr>`;
+  // —— 专长（A7：合法获得顺序求解，等级列为真实获得等级 + 来源） ——
+  const _featPlan = featPlanRows();
+  sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec"><h3>专长（${c.feats.length} / ${featQuota()}${featAutoExtra() ? ' · 自动额外 ' + featAutoExtra() : ''}）</h3>
+    ${c.feats.length ? `<table><tr><th>等级</th><th>名称</th><th>获得来源</th><th>效果摘要</th></tr>` +
+      _featPlan.rows.map(row => {
+        const f = DATA.feats.find(x => x.name === row.name);
+        return `<tr><td>${esc(row.level)}</td><td><b>${esc(row.name)}</b></td><td>${esc(row.source)}</td><td>${f ? esc(featEffectSummary(f, 60)) : ''}</td></tr>`;
       }).join('') + '</table>' : '<p class="muted">未选择专长</p>'}
+    ${_featPlan.warnings.length ? `<p class="muted" style="color:var(--warn)">${_featPlan.warnings.map(esc).join('；')}</p>` : ''}
   </div>`);
 
   // —— 职业特性（到当前等级；与 Word 导出同源，反馈 8） ——
@@ -2738,24 +3572,30 @@ function renderSheet() {
       </div>`);
     }
   }
-  // —— 法术 ——
-  if (c.spells.length) {
+  // —— 法术（A5：领域法术自动准备、单列、不占准备上限；不重复计数） ——
+  const _domain = domainSpellList();
+  if (c.spells.length || _domain.length) {
+    const _domainSet = new Set(_domain.map(d => d.name));
+    const displayNames = displaySpellNames();
     const byLv = {};
-    for (const n of c.spells) {
+    for (const n of displayNames) {
       const sp = DATA.spells.find(s => s.name === n);
       const lv = sp ? sp.level : -1;
       (byLv[lv] = byLv[lv] || []).push(sp || { name: n, text: '' });
     }
-    const prepN = (c.prepared || []).filter(x => c.spells.includes(x)).length;
+    const _prepInfo = preparedInfo();
     const prepTitle = preparedRule()
-      ? ` · 已准备 ${prepN}${preparedRule().balls ? '' : ' / ' + preparedLimit()}` : '';
+      ? ` · 已准备 ${_prepInfo.nonDomain}/${_prepInfo.limit}（非领域）${_domain.length ? ' ＋ 领域法术 ' + _domain.length + ' 个' : ''}` : '';
     sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec"><h3>法术（${c.spells.length}${prepTitle}）</h3>
+      ${_domain.length ? `<p class="muted"><b>领域法术（自动准备，不计入准备上限）：</b>${_domain.map(d => `${esc(d.name)}（${d.ring}环）`).join('、')}　共 ${_domain.length} 个</p>` : ''}
       <table><tr><th>环阶</th><th>名称</th><th>已准备</th><th>学派</th><th>简介</th></tr>
       ${Object.keys(byLv).sort((a, b) => a - b).map(lv =>
-        byLv[lv].map(sp => `<tr><td>${lv === 0 ? '戏法' : lv < 0 ? '?' : lv + '环'}</td><td><b>${esc(sp.name)}</b></td>
-          <td>${(c.prepared || []).includes(sp.name) ? '✓ 是' : '—'}</td><td>${esc(schoolLabel(sp))}</td>
+        byLv[lv].map(sp => `<tr><td>${lv === 0 ? '戏法' : lv < 0 ? '?' : lv + '环'}</td><td><b>${esc(sp.name)}</b>${_domainSet.has(sp.name) ? ' <span class="muted">（领域）</span>' : ''}</td>
+          <td>${_domainSet.has(sp.name) ? '◆ 领域自动' : ((c.prepared || []).includes(sp.name) ? '✓ 是' : '—')}</td><td>${esc(schoolLabel(sp))}</td>
           <td class="t-text">${esc((sp.text || '').split('\n').slice(1).join('\n').slice(0, 80))}</td></tr>`).join('')).join('')}
-      </table></div>`);
+      </table>
+      <p class="muted" style="margin-top:6px">★/✓ = 已准备；◆ = 领域法术（自动准备，不占上限）；准备数量公式：${esc(preparedLimitText())}</p>
+    </div>`);
   }
 
   // —— 专长授予的法术（魔法学徒） ——
@@ -2800,9 +3640,31 @@ function renderSheet() {
     }).join('');
     const budget = c.budget != null && c.budget !== '' ? Math.max(0, parseInt(c.budget, 10) || 0) : null;
     const over = budget != null && total > budget;
+    const _eqEffects = equipmentEffectLines();
     sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec"><h3>装备（魔法物品 ${(c.equipment || []).length} 件${budget != null ? ' · 预算 ' + budget + 'gp' : ''}${over ? ' · ⚠ 超预算' : ''}）</h3>
       <table><tr><th>名称</th><th>分类</th><th>价格</th><th>同调</th></tr>${rows}</table>
       <p class="muted" style="margin-top:6px">合计 <b>${total}gp</b>${unpriced ? `（另有 ${unpriced} 件价格未定不计入）` : ''}${budget != null ? `，预算 ${budget}gp，${over ? '<b style="color:var(--bad)">超支 ' + (total - budget) + 'gp</b>' : '未超预算'}` : ''}。价格为规则书价格区间下限。</p>
+      ${_eqEffects.length ? `<div style="margin-top:8px"><b>物品效果（自动摘要）</b><ul style="margin:4px 0 0;padding-left:18px">${_eqEffects.map(x => `<li><b>${esc(x.name)}</b>：${esc(x.text)}</li>`).join('')}</ul></div>` : ''}
+    </div>`);
+  }
+
+  // —— 派生资源 / 卡面校验说明（A8：与 Word 导出同源） ——
+  const _sp = sorceryPointsInfo();
+  const _cd = channelDivinityInfo();
+  const _sl = sustainLifeInfo();
+  const _tempText = tempHpInfoText();
+  const _resist = resistItemList();
+  const _speedB = speedItemBonus();
+  const _derived = [];
+  if (_sp.total) _derived.push(`术法点上限：${_sp.total}（${_sp.parts.join('、')}；完成长休后回满）`);
+  if (_cd) _derived.push(`引导神力：${_cd.uses} 次/短休或长休${_cd.notes.length ? '；' + _cd.notes.join('；') : ''}`);
+  if (_sl) _derived.push(`维持生命：${_sl.value} 点（${_sl.text}）`);
+  if (_tempText) _derived.push(_tempText);
+  if (_speedB.notes.length) _derived.push('速度修正：' + _speedB.notes.join('；'));
+  if (_resist.length) _derived.push('伤害抗性：' + _resist.map(r => r.type + '（' + r.source + (r.cond ? '；' + r.cond : '') + '）').join('、'));
+  if (_derived.length) {
+    sheet.insertAdjacentHTML('beforeend', `<div class="sheet-sec"><h3>派生资源</h3>
+      <ul style="margin:4px 0 0;padding-left:18px">${_derived.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
     </div>`);
   }
 
@@ -3022,11 +3884,30 @@ function speedValue() {
   const m = /(\d+)\s*尺/.exec(t.text);
   return m ? +m[1] : '';
 }
+// 速度汇总（A8）：种族步行速度 + 物品加速（旅行便鞋 +30 尺）
+function speedSummaryText() {
+  const base = Number(speedValue()) || 0;
+  const b = speedItemBonus();
+  if (!base && !b.bonus) return '';
+  const total = base + b.bonus;
+  return `${total} 尺` + (b.notes.length ? `（步行 ${base} 尺＋${b.notes.join('；')}）` : '');
+}
 function acSourceName() {
   const c = state.char;
-  const eq = equipBonusOf('ac');
-  return ({ naked: '无盔甲', light: '轻甲', medium: '中甲', heavy: '重甲', mage: '法师护甲', monk: '武僧无甲防御', barb: '狂战士无甲防御' }[c.armorType] || '无盔甲') +
-    (c.shield ? ' + 盾牌' : '') + (c.armorBonus ? ' + 其它 ' + c.armorBonus : '') + (eq ? ' + 装备 ' + eq : '');
+  const chk = armorCheck();
+  const effType = chk.armorOk ? (c.armorType || 'naked') : 'naked';
+  const suppressed = suppressedMagicArmorAc();
+  const eq = Math.max(0, equipBonusOf('ac') - suppressed.amount);
+  let s = armorTypeLabel(effType);
+  if (!chk.armorOk) s += `（${armorTypeLabel(c.armorType)}未生效：${chk.reasons[0] || '使用需求未满足'}）`;
+  if (c.shield) {
+    if (chk.shieldOk) s += ' + 盾牌';
+    else s += '（盾牌未生效）';
+  }
+  if (c.armorBonus) s += ' + 其它 ' + c.armorBonus;
+  if (eq) s += ' + 装备 ' + eq;
+  if (suppressed.amount) s += `（已扣除失效的魔法防具 AC+${suppressed.amount}）`;
+  return s;
 }
 function classLv1Features() {
   const k = klass();
@@ -3063,6 +3944,7 @@ function classTableFeatureNamesAt(k, col, level) {
   return names;
 }
 // 主职特性（到指定等级，反馈 8）：优先用解析器给的 features[].levels；旧数据则按职业表「特性」列反推
+// A6：导出时过滤掉「第 N 级起」且 N > 当前等级的子特性块；自我干预替换神圣干预
 function classFeatureListToLevel(level) {
   const k = klass();
   if (!k) return [];
@@ -3074,13 +3956,13 @@ function classFeatureListToLevel(level) {
       const lvls = (Array.isArray(f.levels) ? f.levels : []).filter(x => Number.isFinite(x));
       const min = lvls.length ? Math.min.apply(null, lvls) : 1;
       if (lvls.length ? lvls.some(x => x <= lv) : min <= lv) {
-        out.push({ name: f.name, text: f.text || '', level: min, levels: lvls });
+        out.push({ name: f.name, text: featureTextForDisplay(f, lv), level: min, levels: lvls });
       }
     }
   } else {
     const names = classTableFeatureNames(k, lv);
     for (const f of feats) {
-      if (names.includes(f.name)) out.push({ name: f.name, text: f.text || '', level: 1, levels: [] });
+      if (names.includes(f.name)) out.push({ name: f.name, text: featureTextForDisplay(f, lv), level: 1, levels: [] });
     }
   }
   out.sort((a, b) => a.level - b.level);
@@ -3093,13 +3975,14 @@ function subclassEntryByName(name) {
   return (b.subclasses || []).find(s => s.name === name) || null;
 }
 // 子职特性（到指定等级，反馈 8）：解析器把子职特性挂在 subclasses[].features 上（旧数据则为空）
+// A6：同样过滤「第 N 级起」且 N > 当前等级的子特性块（如生命领域 14 级「引导神力：创造生命」）
 function subclassFeatureListToLevel(level) {
   const s = subclassEntryByName(state.char.subclass);
   const lv = Math.max(1, Math.min(20, level || state.char.level || 1));
   const feats = (s && Array.isArray(s.features)) ? s.features : [];
   return feats
     .filter(f => f && f.name && (!f.level || f.level <= lv))
-    .map(f => ({ name: f.name, text: f.text || '', level: f.level || 0 }))
+    .map(f => ({ name: f.name, text: stripFutureFeatureBlocks(f.text || '', lv), level: f.level || 0 }))
     .sort((a, b) => a.level - b.level);
 }
 function levelUpFeatureText(f) {
@@ -3111,16 +3994,27 @@ function skillGroupRows() {
   const groups = [['力量系', ['运动', '威吓']], ['敏捷系', ['体操', '巧手', '隐匿']],
     ['智力系', ['奥秘', '灵能', '历史', '调查', '自然', '宗教', '表演']],
     ['感知系', ['医药', '洞悉', '察觉', '求生', '交涉']]];
+  const grants = domainSkillGrants();
   const rows = [];
   for (const [g, names] of groups) {
     names.forEach((n, i) => {
-      const lv = state.char.skills[n] || 0;
-      rows.push({ group: i === 0 ? g : '', name: n, total: skillMod(n), state: lv === 2 ? '专精' : lv === 1 ? '熟练' : '—' });
+      const lv = effectiveSkillLevel(n);
+      const grant = grants.find((x) => x.skill === n);
+      const base = lv === 2 ? '专精' : lv === 1 ? '熟练' : '—';
+      rows.push({
+        group: i === 0 ? g : '', name: n, total: skillMod(n),
+        state: grant ? base + '（' + (grant.source || '子职附赠') + '）' : base,
+        stateShort: base, domain: grant ? grant.source || '子职附赠' : '',
+      });
     });
   }
   return rows;
 }
-function featLv(i) { return [1, 1, 3, 6, 9, 12, 15, 18][i] || ''; }
+// 专长等级列（A7）：由合法获得顺序求解结果给出；未选中该序号返回 ''
+function featLv(i) {
+  const rows = featPlanRows().rows;
+  return rows[i] ? rows[i].level : '';
+}
 
 // Sheet1 角色卡
 function buildSheetChar() {
@@ -3165,16 +4059,24 @@ function buildSheetChar() {
     s.set(rr, 4, hasSave ? '熟练' : '—', SX.num);
     s.set(rr, 5, fmtMod(saveMod(a)), SX.num);
   });
-  // —— 战斗数据 ——
+  // —— 战斗数据（A1/A2/A3/A8） ——
   const bStart = aStart + 2 + ATTRS.length + 2; // 22
   s.set(bStart, 1, '战斗数据', SX.section); s.merge(bStart, 1, 8);
+  const _acP = __docxAcParts();
+  const _fb = focusBreakdown();
+  const _tempTxt = tempHpInfoText();
   const combat = [
     ['生命值上限', k ? hpMax() : '', '生命骰数量', k ? c.level : ''],
-    ['防御等级 AC', k ? acValue() : '', '先攻', fmtMod(initBonus())],
-    ['AC 来源', t(acSourceName()), '速度', t(speedValue() + '尺')],
+    ['防御等级 AC', k ? acValue() : '', '先攻', initBreakdownText()],
+    ['AC 来源', t(acSourceName()), '速度', t(speedSummaryText())],
+    ['有临时生命时 AC', _acP.tempBonus ? _acP.withTemp : '—', '临时生命', _tempTxt || '—'],
+    ['专注豁免', `${_fb.attr}豁免 ${fmtMod(_fb.total)}`, '防具校验', armorCheck().reasons.join('；') || '通过'],
     ['法术豁免 DC', k ? spellDC() : '', '法术攻击加值', k ? fmtMod(spellAttack()) : ''],
-    ['施法关键属性', c.keyAttr, '法术列表', t(classSpellList() ? classSpellList().class : '')],
+    ['特殊感官', __docxSensesText() || '—', '法术列表', t(classSpellList() ? classSpellList().class : '')],
+    ['术法点上限', sorceryPointsInfo().total || '—', '引导神力', channelDivinityInfo() ? channelDivinityInfo().uses + ' 次/休息' : '—'],
   ];
+  const _sustain = sustainLifeInfo();
+  if (_sustain) combat.push(['维持生命治疗量', _sustain.value, '伤害抗性', __docxDefenseText().resist.join('、') || '—']);
   combat.forEach((row, i) => {
     const rr = bStart + 1 + i;
     s.set(rr, 1, row[0], SX.label);
@@ -3182,35 +4084,41 @@ function buildSheetChar() {
     s.set(rr, 3, row[2], SX.label);
     s.set(rr, 4, row[3], /^-?\d+$/.test(String(row[3])) ? SX.num : SX.value);
   });
-  // —— 技能（规则书 17 项） ——
-  const sStart = bStart + 1 + combat.length + 2; // 30
+  // —— 技能（规则书 17 项；A4：子职附赠熟练项生效，不占配额） ——
+  const sStart = bStart + 1 + combat.length + 2;
   const skRows = skillGroupRows();
-  const chosen = skRows.filter(x => x.state !== '—').length;
-  s.set(sStart, 1, `技能（${chosen} / ${skillQuota()}）`, SX.section); s.merge(sStart, 1, 8);
+  const _skillGrants = domainSkillGrants();
+  const chosen = skillChosen();
+  s.set(sStart, 1, `技能（${chosen} / ${skillQuota()}${_skillGrants.length ? ' ＋ 子职附赠 ' + _skillGrants.length : ''}）`, SX.section); s.merge(sStart, 1, 8);
   ['分类', '技能', '总值', '状态'].forEach((h, i) => s.set(sStart + 1, 1 + i, h, SX.head));
   skRows.forEach((sk, i) => {
     const rr = sStart + 2 + i;
     s.set(rr, 1, sk.group, SX.label);
     s.set(rr, 2, sk.name, SX.value);
     s.set(rr, 3, fmtMod(sk.total), SX.num);
-    s.set(rr, 4, sk.state, SX.num);
+    s.set(rr, 4, sk.stateShort + (sk.domain ? '（领域）' : ''), SX.num);
   });
-  // —— 专长 ——
+  // —— 专长（A7：真实获得等级 + 来源） ——
   const fStart = sStart + 2 + skRows.length + 2;
+  const _fp = featPlanRows();
   s.set(fStart, 1, `专长（${c.feats.length} / ${featQuota()}）`, SX.section); s.merge(fStart, 1, 8);
-  ['等级', '名称', '效果摘要'].forEach((h, i) => s.set(fStart + 1, 1 + i, h, SX.head));
+  ['等级', '名称', '获得来源', '效果摘要'].forEach((h, i) => s.set(fStart + 1, 1 + i, h, SX.head));
   if (!c.feats.length) {
     s.set(fStart + 2, 1, '（未选择专长）', SX.note);
   } else {
-    c.feats.forEach((fn, i) => {
+    _fp.rows.forEach((row, i) => {
       const rr = fStart + 2 + i;
-      const f = DATA.feats.find(x => x.name === fn);
-      s.set(rr, 1, featLv(i), SX.num);
-      s.set(rr, 2, fn, SX.value);
-      s.set(rr, 3, featEffectSummary(f, 90), SX.text);
-      s.merge(rr, 3, 8);
+      s.set(rr, 1, row.level, SX.num);
+      s.set(rr, 2, row.name, SX.value);
+      s.set(rr, 3, row.source, SX.value);
+      s.set(rr, 4, row.summary, SX.text);
+      s.merge(rr, 4, 8);
       s.height(rr, 22);
     });
+    if (_fp.warnings.length) {
+      s.set(fStart + 2 + _fp.rows.length, 1, _fp.warnings.join('；'), SX.note);
+      s.merge(fStart + 2 + _fp.rows.length, 1, 8);
+    }
   }
   // —— 种族特性 ——
   if (r && r.traits.some(x => x.name)) {
@@ -3228,29 +4136,33 @@ function buildSheetChar() {
   return s;
 }
 
-// Sheet2 法术
+// Sheet2 法术（A5：领域法术自动准备、单列、不占上限、不重复计数）
 function buildSheetSpells() {
   const s = makeSheet([8, 22, 14, 12, 60]);
   const c = state.char;
   const prepRule = preparedRule();
+  const _domain = domainSpellList();
+  const _domainSet = new Set(_domain.map((d) => d.name));
+  const _info = preparedInfo();
   const title = `法术（${c.spells.length} 个）` + (prepRule
-    ? ` · 已准备 ${(c.prepared || []).filter(x => c.spells.includes(x)).length}` + (prepRule.balls ? '' : ' / ' + preparedLimit())
-    : '');
+    ? ` · 已准备 ${_info.nonDomain}（非领域）` + (prepRule.balls ? '' : ' / ' + _info.limit) + (_domain.length ? ` ＋ 领域法术 ${_domain.length} 个` : '')
+    : '') + (_domain.length ? ` · ${_domain.map((d) => d.name).join('、')}（自动准备）` : '');
   s.set(1, 1, title, SX.title); s.merge(1, 1, 5);
   s.height(1, 24);
   ['环阶', '名称', '学派', '已准备', '详述'].forEach((h, i) => s.set(2, 1 + i, h, SX.head));
-  if (!c.spells.length) {
+  const rows = displaySpellNames();
+  if (!rows.length) {
     s.set(3, 1, '（未选择法术）', SX.note);
     return s;
   }
-  c.spells.forEach((n, i) => {
+  rows.forEach((n, i) => {
     const sp = DATA.spells.find(x => x.name === n);
     const rr = 3 + i;
     const lv = sp ? sp.level : -1;
     s.set(rr, 1, lv === 0 ? '戏法' : lv > 0 ? lv + '环' : '?', SX.num);
     s.set(rr, 2, n, SX.value);
     s.set(rr, 3, sp ? schoolLabel(sp) : '', SX.value);
-    s.set(rr, 4, (c.prepared || []).includes(n) ? '✓ 是' : '—', SX.num);
+    s.set(rr, 4, _domainSet.has(n) ? '◆ 领域自动' : ((c.prepared || []).includes(n) ? '✓ 是' : '—'), SX.num);
     s.set(rr, 5, sp ? (sp.text || '').split('\n').slice(1).join('\n').slice(0, 220) : '', SX.text);
     s.height(rr, 30);
   });
@@ -3340,6 +4252,38 @@ function buildSheetExtras() {
   }
   putKV('备注 / 法术 / 战技 / 程序', c.traitsNote, true);
   putKV('其他备注', c.notes, true);
+  // 领域法术（A5）
+  const _domain = domainSpellList();
+  if (_domain.length) {
+    putKV('领域法术（自动准备，不计入准备上限）',
+      _domain.map((d) => `${d.name}（${d.ring}环，${d.level}级获得）`).join('、') + `；共 ${_domain.length} 个`, true);
+  }
+  // 派生资源 / 物品效果（A8）
+  const _derivedRows = __docxDerivedRows();
+  if (_derivedRows.length) {
+    rr++;
+    s.set(rr, 1, '派生资源 / 物品效果', SX.section); s.merge(rr, 1, 2); rr++;
+    for (const [label, value] of _derivedRows) {
+      s.set(rr, 1, label, SX.label);
+      s.set(rr, 2, value, SX.text); s.merge(rr, 2, 2);
+      s.height(rr, Math.max(22, Math.ceil(String(value).length / 50) * 15 + 8));
+      rr++;
+    }
+  }
+  // 卡面校验 / 待补（A10）
+  const _val = cardValidationIssues();
+  rr++;
+  s.set(rr, 1, '卡面校验 / 待补', SX.section); s.merge(rr, 1, 2); rr++;
+  if (_val.length) {
+    for (const item of _val) {
+      s.set(rr, 1, '· 待补', SX.label);
+      s.set(rr, 2, item.msg, SX.text); s.merge(rr, 2, 2);
+      s.height(rr, Math.max(22, Math.ceil(String(item.msg).length / 50) * 15 + 8));
+      rr++;
+    }
+  } else {
+    s.set(rr, 1, '· 未发现待补项', SX.note); rr++;
+  }
   // 1 级职业特性
   const lv1 = classLv1Features();
   if (lv1.length) {
@@ -3599,12 +4543,14 @@ function __docxHpParts() {
   const srHp = sr && sr.hpPerLevel ? sr.hpPerLevel * lv : 0;
   return { lv, exp, con, srHp, total: hpMax() };
 }
-// AC 分解：按护甲类型给出基础公式各加数 + 盾牌 + 其它加值
+// AC 分解（A1）：按「生效后的护甲类型」给基础公式各加数 + 盾牌 + 其它/装备加值；
+// 力量/熟练未达标时基础 AC 按不穿盔甲、盾牌不给 +2、魔法防具增益扣除，并附使用需求说明。
 function __docxAcParts() {
   const c = state.char;
+  const chk = armorCheck();
+  const type = chk.armorOk ? (c.armorType || 'naked') : 'naked';
   const prof = profBonus();
   const dex = finalMod('敏捷');
-  const type = c.armorType || 'naked';
   const dexUse = type === 'medium' ? Math.min(2, dex) : dex;
   const parts = [];
   switch (type) {
@@ -3616,29 +4562,54 @@ function __docxAcParts() {
     case 'barb': parts.push(['8', 8], ['熟练', prof], ['敏捷', dex], ['体质', finalMod('体质')]); break;
     default: parts.push(['8', 8], ['熟练', prof], ['敏捷', dex]);
   }
-  const name = ({ naked: '无盔甲', light: '轻甲', medium: '中甲', heavy: '重甲', mage: '法师护甲', monk: '武僧无甲防御', barb: '狂战士无甲防御' })[type] || '无盔甲';
-  return { type, name, shield: c.shield ? 2 : 0, extra: c.armorBonus || 0, equip: equipBonusOf('ac'), value: acValue(), parts };
+  const suppressed = suppressedMagicArmorAc();
+  const equip = Math.max(0, equipBonusOf('ac') - suppressed.amount);
+  const shieldVal = (c.shield && chk.shieldOk) ? 2 : 0;
+  const temp = conditionalAcBonus();
+  return {
+    type, name: armorTypeLabel(type),
+    rawType: c.armorType || 'naked', rawName: armorTypeLabel(c.armorType || 'naked'),
+    armorOk: chk.armorOk, shieldOk: chk.shieldOk, reasons: chk.reasons,
+    shield: shieldVal, extra: c.armorBonus || 0, equip, suppressed,
+    tempBonus: temp.bonus, tempSources: temp.sources,
+    value: acValue(), withTemp: acWithTempHp(), parts,
+  };
 }
-// 速度：步行 + 种族特性中的游泳/飞行/掘穴/攀爬
+// AC 校验说明（Word/网页共用）：力量/熟练是否满足重甲/盾牌使用需求
+function __docxAcCheckText() {
+  const chk = armorCheck();
+  const req = [];
+  const armorNeed = armorStrengthReq(chk.type);
+  if (armorNeed) req.push(`${armorTypeLabel(chk.type)}需求力量${armorNeed}`);
+  if (state.char.shield) req.push(`盾牌需求力量${SHIELD_STRENGTH_REQ}`);
+  if (!req.length) return '';
+  if (!chk.armorOk || !chk.shieldOk) return '⚠ ' + chk.reasons.join('；');
+  return `力量校验通过：力量${chk.str} ≥ ${req.join('、').replace(/需求力量(\d+)/g, '需求 $1')}；${armorTypeLabel(chk.type)}/盾牌正常生效`;
+}
+// 速度：步行 + 种族特性中的游泳/飞行/掘穴/攀爬 + 物品加速（A8）；有物品加速时前面写合计值
 function __docxSpeedText() {
   const r = race();
-  const walk = speedValue();
-  if (!r) return walk ? `步行 ${walk} 尺` : '';
-  const text = (r.traits || []).map(t => `${t.name || ''} ${t.text || ''}`).join('\n');
+  const walk = Number(speedValue()) || 0;
   const seg = [];
   if (walk) seg.push(`步行 ${walk} 尺`);
-  const add = (label, re) => {
-    const m = re.exec(text);
-    if (m) seg.push(`${label} ${m[1]} 尺`);
-  };
-  add('游泳', /游泳[^。\n]{0,20}?(\d+)\s*尺/);
-  add('飞行', /飞行[^。\n]{0,20}?(\d+)\s*尺/);
-  add('掘穴', /掘穴[^。\n]{0,20}?(\d+)\s*尺/);
-  add('攀爬', /攀爬[^。\n]{0,20}?(\d+)\s*尺/);
-  return seg.join('，');
+  if (r) {
+    const text = (r.traits || []).map(t => `${t.name || ''} ${t.text || ''}`).join('\n');
+    const add = (label, re) => {
+      const m = re.exec(text);
+      if (m) seg.push(`${label} ${m[1]} 尺`);
+    };
+    add('游泳', /游泳[^。\n]{0,20}?(\d+)\s*尺/);
+    add('飞行', /飞行[^。\n]{0,20}?(\d+)\s*尺/);
+    add('掘穴', /掘穴[^。\n]{0,20}?(\d+)\s*尺/);
+    add('攀爬', /攀爬[^。\n]{0,20}?(\d+)\s*尺/);
+  }
+  const b = speedItemBonus();
+  if (b.notes.length) seg.push(...b.notes);
+  if (!seg.length) return '';
+  return b.bonus ? `${walk + b.bonus} 尺（${seg.join('，')}）` : seg.join('，');
 }
-// 特殊感官：从种族特性提取黑暗视觉/盲视/真实视觉/震颤感知
-function __docxSensesText() {
+// 种族特殊感官（种族特性提取黑暗视觉/盲视/真实视觉/震颤感知）
+function __raceSensesText() {
   const r = race();
   if (!r) return '';
   const out = [];
@@ -3657,27 +4628,73 @@ function __docxSensesText() {
   }
   return out.join('、');
 }
-// 伤害抗性 / 状态免疫：从种族特性正文粗提（仅预填，玩家可在 Word 中修改）
+// 特殊感官（A8）：种族 + 物品（夜视镜 60 尺黑暗视觉）
+function __docxSensesText() {
+  const out = [];
+  const raceText = __raceSensesText();
+  if (raceText) out.push(raceText);
+  for (const x of sensesItemList()) {
+    const v = `${x.label} ${x.value} 尺（${x.source}）`;
+    if (!out.includes(v)) out.push(v);
+  }
+  return out.join('、');
+}
+// 伤害抗性 / 状态免疫（A8）：种族特性 + 物品（圣佑护符暗蚀；神钢战铠有临时生命时非魔法）
 function __docxDefenseText() {
   const r = race();
-  const res = { resist: [], status: [] };
-  if (!r) return res;
-  for (const t of (r.traits || [])) {
-    const s = __docxStr(t.text);
-    const push = (arr, v) => {
-      v = __docxStr(v).trim();
-      if (v && v.length <= 16 && !arr.includes(v)) arr.push(v);
-    };
-    let m;
-    const reRes = /对([^，。；\n]{1,14}?)伤害(?:具有|有|获得)?的?抗性/g;
-    while ((m = reRes.exec(s))) push(res.resist, m[1]);
-    const reStatus = /(?:免疫|不会受到)([^，。；\n]{1,14}?)(?:伤害|的状态|状态|的影响)?(?=[，。；\n]|$)/g;
-    while ((m = reStatus.exec(s))) {
-      if (/睡眠|疾病|毒素|麻痹|中毒|魅惑|恐惧|恐慌|石化|即死|耳聋|目盲|力竭|昏迷/.test(m[1])) push(res.status, m[1]);
+  const res = { resist: [], status: [], notes: [] };
+  if (r) {
+    for (const t of (r.traits || [])) {
+      const s = __docxStr(t.text);
+      const push = (arr, v) => {
+        v = __docxStr(v).trim();
+        if (v && v.length <= 16 && !arr.includes(v)) arr.push(v);
+      };
+      let m;
+      const reRes = /对([^，。；\n]{1,14}?)伤害(?:具有|有|获得)?的?抗性/g;
+      while ((m = reRes.exec(s))) push(res.resist, m[1]);
+      const reStatus = /(?:免疫|不会受到)([^，。；\n]{1,14}?)(?:伤害|的状态|状态|的影响)?(?=[，。；\n]|$)/g;
+      while ((m = reStatus.exec(s))) {
+        if (/睡眠|疾病|毒素|麻痹|中毒|魅惑|恐惧|恐慌|石化|即死|耳聋|目盲|力竭|昏迷/.test(m[1])) push(res.status, m[1]);
+      }
     }
+  }
+  for (const x of resistItemList()) {
+    const label = x.type + (x.source ? `（${x.source}${x.cond ? '；' + x.cond : ''}）` : '');
+    if (!res.resist.some((v) => v.indexOf(x.type) === 0)) res.resist.push(label);
+    if (x.cond) res.notes.push(`${x.type}抗性：${x.cond}`);
   }
   return res;
 }
+// 派生资源汇总（A8，Word「派生资源 / 物品效果」小节）
+function __docxDerivedRows() {
+  const rows = [];
+  const sp = sorceryPointsInfo();
+  if (sp.total) rows.push(['术法点上限', `${sp.total}（${sp.parts.join('、')}；完成一次长休后恢复所有术法点）`]);
+  const temp = tempHpInfoText();
+  if (temp) rows.push(['临时生命', temp]);
+  const cd = channelDivinityInfo();
+  if (cd) rows.push(['引导神力', `${cd.uses} 次/短休或长休${cd.notes.length ? '；' + cd.notes.join('；') : ''}`]);
+  const sl = sustainLifeInfo();
+  if (sl) rows.push(['维持生命（治疗量）', `${sl.value} 点（${sl.text}）`]);
+  const spd = speedItemBonus();
+  if (spd.notes.length) rows.push(['速度修正', spd.notes.join('；')]);
+  const senses = __docxSensesText();
+  if (senses) rows.push(['特殊感官', senses]);
+  const def = __docxDefenseText();
+  if (def.resist.length) rows.push(['伤害抗性', def.resist.join('、')]);
+  const eq = equipmentEffectLines();
+  for (const x of eq) rows.push([`物品效果·${x.name}`, x.text || '（规则书未收录独立效果文本）']);
+  return rows;
+}
+// 专注分解文本（A2）：如「+12（感知+7，熟练+5）」
+function focusModText() {
+  const b = focusBreakdown();
+  return `${b.total >= 0 ? '+' : ''}${b.total}（${b.attr}${b.mod >= 0 ? '+' : ''}${b.mod}` +
+    (b.prof ? `，熟练+${b.profBonus}` : '') + (b.equip ? `，装备+${b.equip}` : '') +
+    (b.style ? `，凝神+${b.style}` : '') + '）';
+}
+
 // 同调位：上限（旧存档缺字段默认 3）+ 已同调魔法物品 + 已购装备花费
 function __docxAttuneInfo() {
   const c = state.char;
@@ -3780,9 +4797,14 @@ function buildDocxBody() {
   // ===== 基本信息：玩家 / 人物姓名 / 开卡条件 / 背景介绍 =====
   b.push(docxSec('基本信息'));
   const gold = (rules().levelTable[level - 1] || [])[5] || '';
+  // A9：仍写升级表初始资金；若 state.char.budget 与初始资金不同，追加本团开卡公告预算
+  const budgetNum = (c.budget != null && c.budget !== '') ? Math.max(0, parseInt(c.budget, 10) || 0) : null;
+  const goldNum = parseInt(String(gold).replace(/[^\d]/g, ''), 10);
+  const budgetNote = (budgetNum != null && Number.isFinite(goldNum) && budgetNum !== goldNum)
+    ? `（本团开卡公告预算 ${budgetNum}gp）` : '';
   b.push(docxTable(null, [
     [{ t: '玩家', b: true, color: '2F5496' }, t(c.player) || '（待填）', { t: '人物姓名', b: true, color: '2F5496' }, t(c.name) || '（待填）'],
-    [{ t: '开卡条件', b: true, color: '2F5496' }, `5z 规则书 v${ver || '？'}，${level} 级，初始资金 ${gold || '？'}`, { t: '生命骰', b: true, color: '2F5496' }, k ? `D${hitDie()} × ${level}` : ''],
+    [{ t: '开卡条件', b: true, color: '2F5496' }, `5z 规则书 v${ver || '？'}，${level} 级，初始资金 ${gold || '？'}${budgetNote}`, { t: '生命骰', b: true, color: '2F5496' }, k ? `D${hitDie()} × ${level}` : ''],
   ], [1300, 3300, 1200, 3200]));
   if (t(c.bgText)) b.push(docxKV('背景介绍', c.bgText, { long: true }));
   else push(docxPaste('背景介绍'));
@@ -3812,26 +4834,37 @@ function buildDocxBody() {
   b.push(docxTable(['属性', '最终值', '调整值', '初始', '种族+', '升级+', '专长/装备+'], attrRows, [1200, 1300, 1300, 1200, 1200, 1200, 1800]));
   b.push(docxHint(`购点：${c.buyMethod === 'points' ? '32 点购点表' : '自定义'}，已花费 ${pointBuySpent()} 点。主要属性 ${t(c.majorAttr)}（每 3 级 +1）；其余四项每 5 级 +1。`));
 
-  // ===== 生命值（含公式） =====
+  // ===== 生命值（含公式） + 临时生命（A8） =====
   b.push(docxSec('生命值'));
   const hp = __docxHpParts();
+  const _tempHpText = tempHpInfoText();
   if (hp) {
     const srNote = hp.srHp ? `+${hp.srHp}（亚种）` : '';
     b.push(docxP(docxRun('生命值上限', { b: true }) +
       docxRun(`（10+职业等级×（生命骰期望值+体质调整值））：${hp.total}（10+${hp.lv}×（${hp.exp}${__docxMod(hp.con)}）${srNote}）`)));
     b.push(docxP(docxRun('生命骰', { b: true }) + docxRun(`：D${hitDie()} × ${level}（共 ${level} 颗）　期望值 ${hp.exp}/颗`)));
+    if (_tempHpText) b.push(docxP(docxRun('临时生命', { b: true }) + docxRun('：' + _tempHpText)));
   } else {
     push(docxPaste('生命值'));
   }
 
-  // ===== 防御等级（基础 AC 分解 + 盾牌） =====
+  // ===== 防御等级（A1：基础 AC 分解 + 力量/熟练使用需求校验 + 有临时生命时 AC） =====
   b.push(docxSec('防御等级'));
   const ac = __docxAcParts();
   const acSum = ac.parts.map(([label, v], i) => i === 0 ? String(v) : label + __docxMod(v)).join('+');
-  b.push(docxP(docxRun('防御等级 AC', { b: true }) +
-    docxRun(`：${ac.value}（基础AC=${acSum}，盾牌+${ac.shield}${ac.extra ? '，其它+' + ac.extra : ''}${ac.equip ? '，装备+' + ac.equip : ''}；${ac.name}${c.shield ? ' + 盾牌' : ''}）`)));
+  const acShieldPart = `，盾牌+${ac.shield}` + ((c.shield && !ac.shieldOk) ? '（未生效）' : '');
+  const acTempPart = ac.tempBonus
+    ? `；有临时生命时 AC ${ac.withTemp}（${ac.tempSources.map((s) => s + '：拥有临时生命时 AC+' + ac.tempBonus).join('、')}）`
+    : '';
+  b.push(docxP(docxRun('防御等级 AC：', { b: true }) +
+    docxRun(`${ac.value}（基础AC=${acSum}${acShieldPart}${ac.extra ? '，其它+' + ac.extra : ''}${ac.equip ? '，装备+' + ac.equip : ''}；${ac.name}${c.shield ? (ac.shieldOk ? ' + 盾牌' : '') : ''}${acTempPart}）`)));
+  const acCheck = __docxAcCheckText();
+  if (acCheck) b.push(docxP(docxRun('防具使用需求', { b: true }) + docxRun('：' + acCheck)));
+  if (ac.suppressed.amount) {
+    b.push(docxHint(`已按使用需求扣除失效的魔法防具 AC 加值：${ac.suppressed.names.join('、')}（装备/常规物品/盔甲与盾牌.txt:7）`));
+  }
 
-  // ===== 豁免（每项分解） + 专注/先攻/熟练加值/速度/特殊感官 =====
+  // ===== 豁免（每项分解） + 专注（A2）/先攻（A3）/熟练加值/速度/特殊感官（A8） =====
   b.push(docxSec('豁免'));
   const saveRows = ATTRS.map(a => {
     const hasSave = k ? k.core.saveList.includes(a) : false;
@@ -3840,11 +4873,11 @@ function buildDocxBody() {
       `${a}${__docxMod(finalMod(a))}${hasSave ? '，熟练+' + profBonus() : ''}${eqSave ? '，装备+' + eqSave : ''}`];
   });
   b.push(docxTable(['属性', '属性值', '调整值', '熟练', '豁免总值', '分解'], saveRows, [1100, 1100, 1100, 1400, 1400, 3300]));
-  const conSave = k ? k.core.saveList.includes('体质') : false;
-  const eqSaveAll = equipBonusOf('save');
-  b.push(docxP(docxRun('专注（体质豁免）', { b: true }) +
-    docxRun(`：${__docxMod(saveMod('体质'))}（体质${__docxMod(finalMod('体质'))}${conSave ? '，熟练+' + profBonus() : ''}${eqSaveAll ? '，装备+' + eqSaveAll : ''}）　　先攻：${__docxMod(initBonus())}（敏捷${__docxMod(finalMod('敏捷'))}）　　熟练加值：+${profBonus()}`)));
-  b.push(docxP(docxRun('速度', { b: true }) + docxRun('：' + (__docxSpeedText() || '—') + '　　特殊感官：' + (__docxSensesText() || '—'))));
+  const _fb = focusBreakdown();
+  b.push(docxP(docxRun(`专注（${_fb.attr}豁免）`, { b: true }) +
+    docxRun(`：${focusModText()}　　先攻：${initBreakdownText()}　　熟练加值：+${profBonus()}`)));
+  b.push(docxP(docxRun('速度：', { b: true }) + docxRun('' + (__docxSpeedText() || '—')) +
+    docxRun('　　特殊感官：', { b: true }) + docxRun('' + (__docxSensesText() || '—'))));
 
   // ===== 攻击与施法（无武器数据 → 灰字粘贴区，保留公式加数） =====
   b.push(docxSec('攻击与施法'));
@@ -3871,24 +4904,22 @@ function buildDocxBody() {
   if (tools) b.push(docxP(docxRun('配件熟练', { b: true }) + docxRun('：' + tools)));
   else push(docxPaste('配件熟练'));
 
-  // ===== 伤害抗性 / 伤害免疫 / 状态免疫 =====
+  // ===== 伤害抗性 / 伤害免疫 / 状态免疫（A8：种族 + 物品来源） =====
   b.push(docxSec('伤害抗性 / 伤害免疫 / 状态免疫'));
   const def = __docxDefenseText();
-  if (def.resist.length) b.push(docxP(docxRun('伤害抗性', { b: true }) + docxRun('：' + def.resist.join('、') + '（来自种族特性）')));
+  if (def.resist.length) b.push(docxP(docxRun('伤害抗性', { b: true }) + docxRun('：' + def.resist.join('、'))));
   if (def.status.length) b.push(docxP(docxRun('状态免疫', { b: true }) + docxRun('：' + def.status.join('、') + '（来自种族特性）')));
   if (!def.resist.length && !def.status.length) push(docxPaste('伤害抗性 / 伤害免疫 / 状态免疫'));
   else b.push(docxPaste('伤害免疫 / 其它抗性与状态免疫（补充）'));
 
-  // ===== 专长（等级 1,1,3,6,9,12,15,18 + 额外专长） =====
-  b.push(docxSec(`专长（${c.feats.length} / ${featQuota()}）`));
-  const featSlotCount = Math.max(8, featQuota(), c.feats.length);
-  const featRows = [];
-  for (let i = 0; i < featSlotCount; i++) {
-    const fn = t(c.feats[i]);
-    const f = fn ? DATA.feats.find(x => x.name === fn) : null;
-    featRows.push([String(featLv(i) || '额外'), fn || '（待填）', f ? featEffectSummary(f, 95) : '']);
-  }
-  b.push(docxTable(['等级', '专长名称', '效果摘要'], featRows, [1100, 2600, 5900]));
+  // ===== 专长（A7：等级列 = 合法获得顺序求解结果 + 获得来源；不再写死 15/18 槽位） =====
+  const _fp = featPlanRows();
+  b.push(docxSec(`专长（${c.feats.length} / ${featQuota()}）${featAutoExtra() ? '　自动额外专长 +' + featAutoExtra() : ''}`));
+  const featRows = _fp.rows.length
+    ? _fp.rows.map((row) => [row.level, row.name, row.source, row.summary])
+    : [['（待填）', '', '', '']];
+  b.push(docxTable(['等级', '专长名称', '获得来源', '效果摘要'], featRows, [900, 2200, 1700, 4800]));
+  if (_fp.warnings.length) b.push(docxHint(_fp.warnings.join('；')));
   if (c.feats.length) b.push(docxPaste('专长完整效果（从规则书复制粘贴，或删除本行后手写）'));
 
   // ===== 缺陷 =====
@@ -3942,18 +4973,22 @@ function buildDocxBody() {
     else push(docxPaste('种族特性'));
   } else push(docxPaste('种族特性'));
 
-  // ===== 技能（17 项含分解） =====
-  b.push(docxSec(`技能（${skillChosen()} / ${skillQuota()}）`));
+  // ===== 技能（17 项含分解；A4：子职附赠熟练项自动生效，已有熟练习升为专精且不占配额） =====
+  const _skillGrants = domainSkillGrants();
+  b.push(docxSec(`技能（${skillChosen()} / ${skillQuota()}${_skillGrants.length ? ' ＋ 子职附赠 ' + _skillGrants.length : ''}）`));
   const kSkills = k ? (k.core.skillsCount || 0) : 0;
   const intV = finalAttr('智力');
   const intExtra = intV >= 14 ? Math.min(5, Math.floor((intV - 14) / 4) + 1) : 0;
   const otherSkills = Math.max(0, skillChosen() - kSkills - 2 - intExtra);
-  b.push(docxHint(`职业 ${kSkills} 个熟练，背景 2 个熟练，高智力 ${intExtra} 个熟练，其它来源 ${otherSkills} 个熟练（共 ${skillQuota()} 个）。`));
+  b.push(docxHint(`职业 ${kSkills} 个熟练，背景 2 个熟练，高智力 ${intExtra} 个熟练，其它来源 ${otherSkills} 个熟练（共 ${skillQuota()} 个）。` +
+    (_skillGrants.length ? ` 子职附赠熟练项：${_skillGrants.map((g) => `${g.skill}（${g.source}；已有熟练→专精）`).join('、')}，不占技能配额。` : '')));
   const skRows = skillGroupRows().map(x => {
     const attr = (rules().skills.find(s => s.name === x.name) || {}).attr || '—';
-    const lv = c.skills[x.name] || 0;
+    const lv = effectiveSkillLevel(x.name);
+    const grant = _skillGrants.find((g) => g.skill === x.name);
     const train = lv >= 2 ? `专精+${profBonus() * 2}` : lv >= 1 ? `熟练+${profBonus()}` : '—';
-    return [x.group, x.name, __docxMod(x.total), attr, String(finalAttr(attr)), train,
+    const stateTxt = x.stateShort + (grant ? `（${grant.source}）` : '');
+    return [x.group, x.name, __docxMod(x.total), attr, String(finalAttr(attr)), stateTxt,
       `${attr}${__docxMod(finalMod(attr))}${lv >= 1 ? '，' + train : ''}`];
   });
   b.push(docxTable(['分类', '技能', '总值', '属性', '属性值', '熟练/专精', '分解'], skRows, [900, 900, 800, 800, 900, 1400, 3900]));
@@ -3977,28 +5012,35 @@ function buildDocxBody() {
     b.push(docxTable(['流派', '级别·类型', '战技名称'], mvRows, [2000, 2200, 5400]));
   }
 
-  // ===== 已知戏法 / 已知或准备法术表（紧凑：每环 1 行，反馈 9） =====
+  // ===== 已知戏法 / 已知或准备法术表（紧凑：每环 1 行，反馈 9）＋ 领域法术（A5）=====
   b.push(docxSec('已知戏法 / 已知或准备法术表'));
-  const spellObjs = (c.spells || []).map(n => DATA.spells.find(s => s.name === n) || { name: n, level: -1 });
+  const _domainSpells = domainSpellList();
+  const _domainSet = new Set(_domainSpells.map((d) => d.name));
+  const spellObjs = displaySpellNames().map(n => DATA.spells.find(s => s.name === n) || { name: n, level: -1 });
   const slots = __docxSpellSlots(k, level);
   const preparedSet = new Set(c.prepared || []);
   const cantrips = spellObjs.filter(s => s.level === 0);
   const leveled = spellObjs.filter(s => s.level > 0);
-  const prepN = (c.prepared || []).filter(n => (c.spells || []).includes(n)).length;
-  const prepLine = preparedRule() ? `（已准备 ${prepN}${preparedRule().balls ? '' : ' / ' + preparedLimit()}）` : '';
+  const _prepInfo = preparedInfo();
+  const prepLine = preparedRule() ? `（已准备 ${_prepInfo.nonDomain} / ${_prepInfo.limit}（非领域）${_domainSpells.length ? ' ＋ 领域法术 ' + _domainSpells.length + ' 个' : ''}）` : '';
   b.push(docxP(docxRun('已知戏法', { b: true }) + docxRun(`：${cantrips.length} 个　　已知或准备环法：${leveled.length} 个${prepLine}`)));
+  if (_domainSpells.length) {
+    b.push(docxP(docxRun('领域法术（自动准备，不计入准备上限）', { b: true }) +
+      docxRun(`：${_domainSpells.map((d) => `${d.name}（${d.ring}环）`).join('、')}　共 ${_domainSpells.length} 个（${c.subclass || '子职'}·职业/牧师.txt:337）`)));
+  }
   if (!spellObjs.length && !Object.keys(slots).length) {
     b.push(docxHint('本角色无已知/准备法术（非施法职业，或尚未在「选择法术」步骤选择）。'));
   }
   const byRing = {};
   for (const sp of spellObjs) (byRing[sp.level] = byRing[sp.level] || []).push(sp.name);
-  const fmtNames = (arr) => ((arr || []).map(nn => (preparedSet.has(nn) ? '★' : '') + nn).join('、') || '—');
+  const fmtNames = (arr) => ((arr || []).map(nn =>
+    (_domainSet.has(nn) ? '◆' : (preparedSet.has(nn) ? '★' : '')) + nn).join('、') || '—');
   const spellRows = [['0环（戏法）', '∞', fmtNames(byRing[0])]];
   for (let ring = 1; ring <= 9; ring++) {
     spellRows.push([ring + '环', slots[ring] ? slots[ring] + ' 个' : '—', fmtNames(byRing[ring])]);
   }
   b.push(docxTable(['环阶', '法术位', '法术名称'], spellRows, [1600, 1400, 6600]));
-  b.push(docxHint('★ = 已准备；法术位为当前等级职业表数值。'));
+  b.push(docxHint('★ = 已准备；◆ = 领域法术（自动准备，不占准备上限）；法术位为当前等级职业表数值。'));
   if (preparedRule()) b.push(docxHint('准备数量公式：' + preparedLimitText()));
 
   // ===== 程序（赛博格） =====
@@ -4055,6 +5097,15 @@ function buildDocxBody() {
   b.push(docxP(docxRun('花费金钱', { b: true }) + docxRun(`：${spentTxt}　　剩余金钱：${restTxt}`)));
   b.push(docxHint('服饰每个部位只能装备一件；没有注明「在施法时消耗」的法术材料不会消耗，只需准备一份。'));
 
+  // ===== 派生资源 / 物品效果（A8：术法点/临时生命/引导神力/维持生命/抗性/速度/感官） =====
+  const _derivedRows = __docxDerivedRows();
+  if (_derivedRows.length) {
+    b.push(docxSec('派生资源 / 物品效果'));
+    for (const [label, value] of _derivedRows) {
+      b.push(docxP(docxRun(label + '：', { b: true }) + docxRun(value)));
+    }
+  }
+
   // ===== 备注（含模板底部粘贴区） =====
   b.push(docxSec('备注'));
   if (t(c.traitsNote).trim()) b.push(docxKV('法术 / 战技 / 程序等能力描述', c.traitsNote, { long: true }));
@@ -4064,6 +5115,17 @@ function buildDocxBody() {
   b.push(docxPaste('所选法术、战技、程序等能力描述的文本'));
   b.push(docxPaste('所召唤的部署数据'));
   b.push(docxPaste('常用的变形数据'));
+
+  // ===== 卡面校验 / 待补（A10：Word 末尾汇总自动检查项） =====
+  b.push(docxSec('卡面校验 / 待补'));
+  const _val = cardValidationIssues();
+  if (_val.length) {
+    b.push(docxHint('以下为车卡器自动检查出的待补/需人工确认项（不阻止导出，可在 Word 中继续补充或删除本行）：'));
+    for (const item of _val) b.push(docxP(docxRun('· ' + item.msg), { spacing: 'w:before="20" w:after="20"' }));
+  } else {
+    b.push(docxHint('未发现卡面待补项。'));
+  }
+  b.push(docxPaste('以上校验项的补充说明 / DM 裁定记录'));
 
   return b;
 }
@@ -4250,6 +5312,31 @@ async function boot() {
     };
   };
   window.__CAR_FEATURE_HELPERS__ = () => ({ classFeatureListToLevel, subclassFeatureListToLevel });
+  // 2026-11-13 规则审查（A1/A2/A3/A4/A5/A7/A8/A10）回归钩子
+  window.__CAR_RULE_FIXES__ = () => {
+    const acP = __docxAcParts();
+    const fb = focusBreakdown();
+    const ib = initBreakdown();
+    const sp = sorceryPointsInfo();
+    const cd = channelDivinityInfo();
+    return {
+      ac: acValue(), acWithTemp: acWithTempHp(), acParts: acP, acSource: acSourceName(),
+      armorCheck: armorCheck(), suppressedArmorAc: suppressedMagicArmorAc(),
+      focus: fb, focusText: focusModText(),
+      init: ib, initBonus: initBonus(),
+      speed: speedSummaryText(), senses: __docxSensesText(), resist: __docxDefenseText(),
+      tempHp: tempHpInfoText(), tempHpMax: tempHpMax(),
+      sorceryPoints: sp, channelDivinity: cd, sustainLife: sustainLifeInfo(),
+      domainSpells: domainSpellList(), domainSpellsCount: domainSpellList().length,
+      prepared: preparedInfo(),
+      domainSkills: domainSkillGrants(), skillMods: skillGroupRows().filter(x => x.stateShort !== '—').map(x => ({ name: x.name, total: x.total, state: x.state })),
+      featPlan: featPlanRows(), featQuota: featQuota(), featAutoExtra: featAutoExtra(),
+      validation: cardValidationIssues().map(x => x.msg),
+      equipmentEffects: equipmentEffectLines(),
+    };
+  };
+  window.__CAR_FEAT_LEVEL__ = (i) => featLv(i);
+  window.__CAR_SEARCH_TEXT__ = () => document.querySelector('#stage') ? document.querySelector('#stage').innerText : '';
   // 种族属性加值解析结果——回归脚本核对「属性值提升」类措辞（反馈 4 顺带）
   window.__CAR_RACE_INFO__ = (name) => {
     const r = (name && DATA.races.find(x => x.id === name)) || race();

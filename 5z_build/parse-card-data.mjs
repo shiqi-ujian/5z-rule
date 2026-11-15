@@ -622,6 +622,44 @@ function extractClassFeatures(classes) {
 }
 
 /**
+ * 领域法术表（2026-11-13 车卡器 A5）：牧师领域页开头的「职业等级 | 法术」两列表。
+ * 结构：| 职业等级 | 法术 | / | 1 | 祝福术 | / | 3 | 次级复原术 | …… 到 17 级。
+ * 只对牧师子职（领域）解析：其它职业的子职页也有「职业等级|法术」表（圣武士誓言、吟游诗人学院、
+ * 德鲁伊结社、契术师宗主等，且多为双法术/多列），本次只按任务要求落牧师领域，避免把多列/粘连名当数据。
+ * 输出 classes[].subclasses[].domainSpells = [{level, name}, ...]（按等级升序）。
+ */
+function extractClericDomainSpells(classes) {
+  const byUrl = new Map();
+  const stats = { pages: 0, rows: 0, skipped: [] };
+  const cleric = classes.find((c) => c.id === '牧师');
+  for (const s of (cleric && cleric.subclasses) || []) {
+    if (!s.url || /（.+变体）$/.test(s.name)) continue;
+    const page = path.join(SRC, s.url);
+    if (!fs.existsSync(page)) continue;
+    const flow = parsePage(readText(page));
+    const norm = (v) => String(v == null ? '' : v).replace(/[\s\u00a0]+/g, '');
+    const table = flow.find((x) => x.type === 'table' && Array.isArray(x.rows) && x.rows.length >= 3 &&
+      norm((x.rows[0] || [])[0]) === '职业等级' && norm((x.rows[0] || [])[1]) === '法术');
+    if (!table) { stats.skipped.push(s.name + ':无表'); continue; }
+    const list = [];
+    for (const row of table.rows.slice(1)) {
+      const level = Number(String(row[0] || '').replace(/[^\d]/g, ''));
+      const name = cleanText(String(row[1] || '')).trim();
+      if (!level || !name) continue;
+      list.push({ level, name });
+    }
+    if (list.length >= 5 && list.every((x, i) => !i || x.level > list[i - 1].level)) {
+      byUrl.set(s.url, list);
+      stats.pages++;
+      stats.rows += list.length;
+    } else {
+      stats.skipped.push(s.name + ':行数' + list.length);
+    }
+  }
+  return { byUrl, stats };
+}
+
+/**
  * 子职特性：子职页（职业/<职业>/<子职>.htm）里 14pt 棕色 h2 = 子职特性名，其后 p/h3/表格 = 正文。
  * 排除项：
  *   - 「XX（YY变体）」是变体职业页（内含完整职业结构），不是子职；
@@ -1592,6 +1630,14 @@ const subclassFeatures = subFeatureResult.features;
     }
   }
 }
+// 领域法术（A5）：牧师领域页的「职业等级|法术」表 → classes[].subclasses[].domainSpells
+const domainSpellResult = extractClericDomainSpells(classes);
+{
+  const cleric = classes.find((c) => c.id === '牧师');
+  for (const s of (cleric && cleric.subclasses) || []) {
+    s.domainSpells = (domainSpellResult.byUrl.get(s.url) || []).slice();
+  }
+}
 {
   const errs = [];
   const dupKey = (list, keyOf) => {
@@ -1682,6 +1728,39 @@ const subclassFeatures = subFeatureResult.features;
   if (狂战士普通子职 !== 9) errs.push(`基础狂战士普通子职 ${狂战士普通子职} ≠ 9`);
   if (attachedSubFeatures !== subclassFeatures.length) {
     errs.push(`子职特性挂接数 ${attachedSubFeatures} ≠ 子职特性总数 ${subclassFeatures.length}`);
+  }
+  // 领域法术（A5）：牧师 13 个领域页应有「职业等级|法术」表（生命/光明/和平/奥秘/时间/幽暗/律法/
+  // 心灵/战争/死亡/狂野/伊莉丝翠剑舞/银焰光明；神力选项与变体页无表），生命领域必须是标准 9 行。
+  {
+    const cleric = classes.find((c) => c.id === '牧师');
+    const withDomain = ((cleric && cleric.subclasses) || []).filter((s) => Array.isArray(s.domainSpells) && s.domainSpells.length);
+    if (withDomain.length < 12) {
+      errs.push(`牧师领域法术表只解析到 ${withDomain.length} 页（下限 12；跳过：${domainSpellResult.stats.skipped.join('、')}）`);
+    }
+    const LIFE_DOMAIN_EXPECT = [
+      [1, '祝福术'], [3, '次级复原术'], [5, '活力灵光'], [7, '生命显现'], [9, '高等复原术'],
+      [11, '碳基呼唤'], [13, '复生术'], [15, '圣子降临'], [17, '瞬息庇护'],
+    ];
+    const life = ((cleric && cleric.subclasses) || []).find((s) => s.name === '生命领域');
+    const got = (life && life.domainSpells) || [];
+    if (got.length !== LIFE_DOMAIN_EXPECT.length) {
+      errs.push(`生命领域领域法术 ${got.length} 条 ≠ ${LIFE_DOMAIN_EXPECT.length}`);
+    } else {
+      for (let i = 0; i < LIFE_DOMAIN_EXPECT.length; i++) {
+        if (got[i].level !== LIFE_DOMAIN_EXPECT[i][0] || got[i].name !== LIFE_DOMAIN_EXPECT[i][1]) {
+          errs.push(`生命领域领域法术第 ${i + 1} 行=${got[i].level}/${got[i].name}，应为 ${LIFE_DOMAIN_EXPECT[i].join('/')}`);
+        }
+      }
+    }
+    // 法术名解析率（领域法术允许部分不在本职业列表，但必须能对上法术词条）
+    const allDomain = withDomain.flatMap((s) => s.domainSpells.map((d) => d.name));
+    const spellNameSet = new Set(spells.map((x) => x.name));
+    const unresolved = allDomain.filter((n) => !spellNameSet.has(n));
+    if (allDomain.length) {
+      const ratio = (allDomain.length - unresolved.length) / allDomain.length;
+      if (ratio < 0.95) errs.push(`领域法术名未匹配法术词条 ${unresolved.length}/${allDomain.length}（解析率 ${(ratio * 100).toFixed(1)}% < 95%）：${unresolved.slice(0, 8).join('、')}`);
+      console.log(`[parse-card-data] 领域法术：${withDomain.length} 个领域、${allDomain.length} 条（未匹配法术词条 ${unresolved.length} 条${unresolved.length ? '：' + unresolved.slice(0, 8).join('、') : ''}）`);
+    }
   }
   if (errs.length) {
     console.error('[parse-card-data] 职业/子职特性自检失败：');
