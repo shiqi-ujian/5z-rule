@@ -1,4 +1,4 @@
-﻿/* 5z 车卡 - 前端逻辑
+/* 5z 车卡 - 前端逻辑
  * 数据：assets/card-data/{rules,races,classes,feats}.json（构建时从规则书解析）
  * 流程（v3）：种族 → 职业 → 属性 → 技能 → 专长 → 法术 → 战技 → 程序 → 角色卡 → 购物 → 背景
  */
@@ -150,6 +150,12 @@ function load() {
       state.char.equipBonus = Object.assign({ ac: 0, save: 0, dc: 0, atk: 0 },
         (state.char.equipBonus && typeof state.char.equipBonus === 'object') ? state.char.equipBonus : {});
       if (typeof state.char.style !== 'string') state.char.style = '';
+      // 规则书升版：迁移旧存档的魔法物品 id（页.htm#序号 会因页内插删条目整体位移）
+      const miMigrated = migrateEquipmentIds(saved.rulesVersion);
+      if (miMigrated) {
+        save(); // 迁移结果立即落盘（否则每次打开都重复迁移/提示，且旧 rulesVersion 一直留着）
+        setTimeout(() => toast(`已按当前规则书迁移旧存档中的 ${miMigrated} 件装备（魔法物品编号变化）`), 700);
+      }
       // 旧存档步骤迁移到新顺序（v<3），避免老存档落在错误步骤
       let step = saved.step || 1;
       if ((+saved.v || 0) < 3) step = SAVE_STEP_MIGRATE_V2[step] || step;
@@ -450,7 +456,7 @@ function suppressedMagicArmorAc() {
   let amount = 0;
   const names = [];
   for (const x of (state.char.equipment || [])) {
-    const it = miById(x.id);
+    const it = miOf(x);
     if (!it) continue;
     const cat = `${it.sub || ''} ${it.category || ''}`;
     const isArmor = /盔甲|护甲/.test(cat);
@@ -577,7 +583,7 @@ function initBreakdown() {
   const lostAdvantage = [];
   const chk = armorCheck();
   for (const x of (state.char.equipment || [])) {
-    const it = miById(x.id);
+    const it = miOf(x);
     if (!it) continue;
     const text = String(it.text || '');
     if (!/先攻[^。\n]{0,20}优势/.test(text)) continue;
@@ -1371,7 +1377,7 @@ function featureTextForDisplay(f, level) {
  * A8 派生资源 / 物品效果自动汇总（2026-11-13 规则审查）
  * ============================================================ */
 function equipmentItemList() {
-  return (state.char.equipment || []).map((x) => miById(x.id)).filter(Boolean);
+  return (state.char.equipment || []).map((x) => miOf(x)).filter(Boolean);
 }
 function itemEffectSummary(it, maxLen) {
   if (!it) return '';
@@ -1389,7 +1395,7 @@ function equipmentEffectSummaries() {
 function itemTempHpSources() {
   const chk = armorCheck();
   const out = [];
-  for (const it of (state.char.equipment || []).map((x) => miById(x.id)).filter(Boolean)) {
+  for (const it of (state.char.equipment || []).map((x) => miOf(x)).filter(Boolean)) {
     const text = String(it.text || '');
     if (!/临时生命/.test(text)) continue;
     const m = /(\d+)\s*点临时生命/.exec(text);
@@ -3204,6 +3210,48 @@ function miById(id) {
   // 旧存档兜底：多价位原词条已展开成变体，原 id 仍可用于显示（价格会标为未定）
   return (DATA.magicItems || []).find((m) => m.id === id) || null;
 }
+// 装备条目解析：优先按 id；若条目自带 name（1.66 起新存档记录）而当前 id 解析出的名字对不上，
+// 说明规则书升版导致物品 id 位移，回退按名称重新定位（防止旧存档静默指向别的物品）。
+function miOf(x) {
+  if (!x) return null;
+  const byId = miById(x.id);
+  if (byId && (!x.name || byId.name === x.name)) return byId;
+  if (x.name) {
+    const byName = magicItemsAll().find((m) => m.name === x.name) || (DATA.magicItems || []).find((m) => m.name === x.name);
+    if (byName) return byName;
+  }
+  return byId;
+}
+/* 规则书升版兼容：魔法物品 id 形如「页.htm#序号」，升版在物品页内插删条目会让后续条目 id 位移
+ * （1.66 实测 263/1564 条 id 变化），旧存档只按 id 精确匹配会静默指向别的物品。
+ * 构建把 5z_build/mi-id-migrations.json 以 window.__MI_ID_MIGRATIONS__ 注入，
+ * 结构 { "<旧规则版本>": { to: "<新版本>", ids: { 旧id: 新id } } }，按存档 rulesVersion 逐级链式套用。 */
+function migrateEquipmentIds(savedRulesVersion) {
+  const table = (typeof window !== 'undefined' && window.__MI_ID_MIGRATIONS__) || {};
+  let v = String(savedRulesVersion || '');
+  let migrated = 0;
+  const seen = new Set();
+  while (table[v] && !seen.has(v)) {
+    seen.add(v);
+    const step = table[v];
+    for (const x of (state.char.equipment || [])) {
+      const to = x && x.id && step.ids && step.ids[x.id];
+      if (to) { x.id = to; migrated++; }
+    }
+    v = String(step.to || '');
+  }
+  // 名称校正/回填：老存档没有 name → 按当前数据补上；有 name 但与当前 id 解析结果不符 → 按名称重新定位。
+  for (const x of (state.char.equipment || [])) {
+    if (!x || !x.id) continue;
+    const it = miById(x.id);
+    if (x.name && (!it || it.name !== x.name)) {
+      const byName = magicItemsAll().find((m) => m.name === x.name);
+      if (byName) { x.id = byName.id; continue; }
+    }
+    if (!x.name && it) x.name = it.name;
+  }
+  return migrated;
+}
 // 同调位上限（反馈 7）：默认 3，缺失/非法时按 3，允许 0–30
 function clampAttuneSlots(v) {
   if (v === '' || v == null) return 3;
@@ -3373,7 +3421,7 @@ function renderShop() {
     const rows = [];
     let plusBaseCnt = 0;
     for (const x of eq) {
-      const it = miById(x.id);
+      const it = miOf(x);
       const p = miPrice(it);
       const isAttune = !!(it && it.attune);
       if (it && it.plusBase) plusBaseCnt++;
@@ -3413,7 +3461,11 @@ function renderShop() {
     const id = btn.dataset.id;
     c.equipment = c.equipment || [];
     const i = c.equipment.findIndex(x => x.id === id);
-    if (i >= 0) c.equipment.splice(i, 1); else c.equipment.push({ id });
+    if (i >= 0) c.equipment.splice(i, 1);
+    else {
+      const it = miById(id);
+      c.equipment.push({ id, name: it ? it.name : '' }); // 记录名称：升版 id 位移时可回退按名定位
+    }
     save(); paintShop(); picker.paint();
   });
 
@@ -3633,7 +3685,7 @@ function renderSheet() {
   if ((c.equipment || []).length) {
     let total = 0, unpriced = 0;
     const rows = (c.equipment || []).map(x => {
-      const it = miById(x.id);
+      const it = miOf(x);
       const p = miPrice(it);
       if (p != null) total += p; else unpriced++;
       return `<tr><td><b>${esc(it ? it.name : x.id)}</b></td><td>${it ? esc(it.sub || '') : ''}</td><td>${p != null ? p + 'gp' : '价格未定'}</td>${it && it.attune ? '<td>需同调</td>' : '<td>—</td>'}</tr>`;
@@ -4235,7 +4287,7 @@ function buildSheetExtras() {
   if ((c.equipment || []).length) {
     let total = 0, unpriced = 0;
     const lines = (c.equipment || []).map(x => {
-      const it = miById(x.id);
+      const it = miOf(x);
       const p = miPrice(it);
       if (p != null) total += p; else unpriced++;
       return `${it ? it.name : x.id}（${it ? it.sub || '' : ''}）${p != null ? p + 'gp' : '价格未定'}`;
@@ -4705,7 +4757,7 @@ function __docxAttuneInfo() {
   const attuned = [];
   let total = 0, unpriced = 0;
   for (const x of eq) {
-    const it = miById(x.id);
+    const it = miOf(x);
     const p = miPrice(it);
     if (p != null) total += p; else unpriced++;
     if (it && it.attune) attuned.push(it.name);
@@ -5079,7 +5131,7 @@ function buildDocxBody() {
   const cats = {};
   for (const cat of DOCX_ITEM_CATS) cats[cat] = [];
   for (const x of (c.equipment || [])) {
-    const it = miById(x.id);
+    const it = miOf(x);
     const cat = __docxItemCat(it);
     const p = it ? miPrice(it) : null;
     const itemName = it ? (it.name + (it.sub && it.sub !== it.name ? '（' + it.sub + '）' : '')) : x.id;
@@ -5226,10 +5278,11 @@ function importChar() {
         const ch = data.char || data;
         state.char = Object.assign(newChar(), ch);
         if (!state.char.raceChoice) state.char.raceChoice = { mode: '', a: '', b: '', c: '' };
+        const miMigrated = migrateEquipmentIds(data.version || data.rulesVersion || '');
         state.step = 9;   // 导入后跳到「角色卡」步（v3 步骤顺序）
         save();
         setStep(9);
-        toast('已导入角色（可在任意步骤继续修改）');
+        toast('已导入角色（可在任意步骤继续修改）' + (miMigrated ? `；已迁移 ${miMigrated} 件装备` : ''));
       } catch (e) { toast('导入失败：文件格式不正确'); }
     };
     rd.readAsText(f);

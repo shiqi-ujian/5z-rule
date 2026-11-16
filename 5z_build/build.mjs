@@ -671,6 +671,14 @@ for (const f of ['site.css', 'app.js', 'body.css', 'favicon.svg', 'car.js', 'car
   // 合并为 script 可加载的单文件（file:// 直开时 fetch 被浏览器禁止，script 标签不受限）
   const dataJs = 'window.__CAR_DATA__ = ' + JSON.stringify(cardData).replace(/</g, '\\u003c') + ';\n';
   fs.writeFileSync(path.join(OUT, 'assets', 'card-data.js'), dataJs, 'utf8');
+  // 魔法物品 id 迁移表（升版时物品页内插删条目会让 "页.htm#序号" 形式的 id 整体位移，
+  // 旧存档只按 id 精确匹配会静默指向别的物品）。源表 5z_build/mi-id-migrations.json 按
+  // 「旧规则版本 → {to, ids}」维护，车卡器 load() 会按存档里的 rulesVersion 套用。
+  try {
+    const migr = fs.readFileSync(new URL('./mi-id-migrations.json', import.meta.url), 'utf8').trim();
+    fs.appendFileSync(path.join(OUT, 'assets', 'card-data.js'),
+      'window.__MI_ID_MIGRATIONS__ = ' + migr + ';\n', 'utf8');
+  } catch (e) { /* 无迁移表（首次建站/无升版）时跳过 */ }
 
   // 怪物词典数据单独成文件：card-data.js 会被车卡器（car.html）加载，4.6MB 已不小；
   // 679 只怪的结构化数据约 1.4MB，只在词典页（dict.html）加载，避免拖慢车卡器。
