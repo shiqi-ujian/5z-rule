@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { canonName } from './lib/html-scan.mjs';
-import { locateAnchors, makeAnchorId } from './lib/anchorize.mjs';
+import { locateAnchors, makeAnchorId, styleFor } from './lib/anchorize.mjs';
 
 const SRC = path.resolve('5z_src');
 const OUT = path.resolve(process.argv[2] || '5z_web');
@@ -90,7 +90,7 @@ function parsePage(html) {
     if (size >= 16 && bold) type = 'h1';
     else if (size >= 14 && bold && color118) type = 'h2';
     else if (bold) type = 'h3';
-    out.push({ type, text, size, red });
+    out.push({ type, text, size, red, brown: color118 });
   }
   return out;
 }
@@ -597,6 +597,26 @@ function tableToLines(rows) {
     .join('\n');
 }
 
+// 「其它职业 / 反派专用法术」页里，个别法术标题不是红色 128,0,0 而是棕色 118,45,0
+// （1.65/1.66 的「犹格-索托斯/苏/魔法少女变身」系列，共 9 条；与规则说明句同样式）。
+// 结构判据：加粗小标题（棕色）+ 其后 1–2 块是「N环/戏法/传奇」开头的环位学派行；
+// 排除以句号结尾、以「只有…」开头的规则说明句，避免把正文句误判成标题。
+const EXTRA_RING_LINE = /^(?:戏法|传奇|[零一二三四五六七八九十百]+环)(?:\s|$)/;
+function isBrownSpellHead(flow, idx) {
+  const x = flow[idx];
+  if (!x || x.type !== 'h3' || !x.brown) return false;
+  const t = String(x.text || '').trim();
+  if (!t || t.length > 45) return false;
+  if (/[。！？；]$/.test(t) || /^(?:只有|\/\/)/.test(t) || /能够施展/.test(t)) return false;
+  for (let d = 1; d <= 2; d++) {
+    const y = flow[idx + d];
+    if (!y) break;
+    if (y.type === 'table' || y.type === 'h1' || y.type === 'h2') break;
+    if (y.type === 'p' && EXTRA_RING_LINE.test(String(y.text || '').trim())) return true;
+  }
+  return false;
+}
+
 /**
  * 职业特性：重解析职业页「职业特性」章节（比 classes.json 里按 h2+p 的粗解析多保留表格），
  * 等级从职业表「特性」列反推（算法见 featureLevelMap）。
@@ -736,11 +756,22 @@ function parseFeats() {
             const name = flow[i].text;
             // 过滤规则说明类条目（如"玩家可选变体：爆发式卓越骰"），它们不是专长
             if (/^玩家可选变体/.test(name)) continue;
+            // 过滤「XXX流补充战技」小节标题（1.65 的摘星流、1.66 新增的另外四流）：
+            // 它是 14pt 棕色加粗 h2（与专长同名样式），但内容是补充战技清单，由
+            // parseManeuvers 收录，不是专长。此前 1.65 已把「摘星流补充战技」误当专长。
+            if (/补充战技$/.test(name)) continue;
+            // 同理过滤「开山流战技/摘星流战技/…」详述区大标题：其正文是整章战技描述
+            // （实测混元流战技 1.6 万字），1.65 起一直被当成「专长」，由 maneuvers.json 收录。
+            // 注意「极效战技/瞬发战技」是真专长，不能误伤，只匹配「X流战技」。
+            if (/[\u4e00-\u9fff]流战技$/.test(name)) continue;
             let text = '';
             const tables = [];
             for (let j = i + 1; j < flow.length; j++) {
               if (flow[j].type === 'h2') break;
               if (flow[j].type === 'p') text += (text ? '\n' : '') + flow[j].text;
+              // 项目符号选项段（段落以加粗短语打头，如「·你的力量+1…」）会被 parsePage 判成 h3；
+              // 1.65/1.66 的专长正文里越来越多这种写法，不收进来会静默丢效果条目。
+              else if (flow[j].type === 'h3') text += (text ? '\n' : '') + flow[j].text;
               else if (flow[j].type === 'table' && flow[j].rows && flow[j].rows.length) tables.push(flow[j].rows);
             }
             const feat = { name, category: bigCat, sub: subCat, page: pageLabel, url: relUrl(full), text };
@@ -832,6 +863,18 @@ function spellHeadInfo(text) {
   };
 }
 
+// 法术标题 → 干净中文名：剥尾部英文别称，再剥尾部残留标点/斜杠。
+// 1.66 实测源页有「犹格-索托斯之拳Fist of Yog-Sothoth」「目盲／耳聋术Blindness/」
+// 「次级时间旅行Time Travel，」等写法，旧的「只剥字母/空格」正则会留下 Yog- / ／ 等尾巴。
+function cleanSpellName(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  for (let k = 0; k < 3; k++) {
+    s = s.replace(/[，,／/、\s]+$/, '').replace(/\s*[A-Za-z][A-Za-z0-9\s'’\-–_！？]*$/, '').trim();
+  }
+  return s;
+}
+
 function parseSpells() {
   const spells = [];
   const dir = path.join(SRC, '法术', '法术详述');
@@ -843,13 +886,20 @@ function parseSpells() {
     const flow = parsePage(readText(path.join(dir, e.name)));
     for (let i = 0; i < flow.length; i++) {
       if (!(flow[i].type === 'h3' && flow[i].red)) continue;
-      let name = flow[i].text.replace(/\s*[A-Za-z][A-Za-z\s'’]*$/, '').trim();
+      let name = cleanSpellName(flow[i].text);
       if (!name) continue;
       let text = '';
       for (let j = i + 1; j < flow.length; j++) {
         if (flow[j].type === 'h3' && flow[j].red) break;
         if (flow[j].type === 'p' && !/^\/\//.test(flow[j].text)) {
           text += (text ? '\n' : '') + flow[j].text;
+        } else if (flow[j].type === 'h3') {
+          // 项目符号选项段（加粗短语打头，如「·蛮荒猛虎。…」）会被 parsePage 判成 h3；
+          // 1.66 的「自然守卫」等重做法术正是这种写法，不收进来会静默丢掉选项内容。
+          if (!/^\/\//.test(flow[j].text)) text += (text ? '\n' : '') + flow[j].text;
+        } else if (flow[j].type === 'table' && flow[j].rows && flow[j].rows.length) {
+          // 法术正文里夹带的表格（如可选项/形态表）同样要保留，用 `a｜b` 行表示。
+          text += (text ? '\n' : '') + tableToLines(flow[j].rows);
         }
       }
       // 学派 / 仪式 / 施法时间：见 spellHeadInfo 注释（1.64 起的并段与仪式标记位置变化）
@@ -879,23 +929,35 @@ function parseSpells() {
     const file = path.join(SRC, '法术', '职业法术列表', extra + '.htm');
     if (!fs.existsSync(file)) continue;
     const flow = parsePage(readText(file));
+    // 标题识别：红色 128,0,0 是常规写法；但「其它职业」页里「犹格-索托斯/苏/魔法少女变身」
+    // 9 条法术用了棕色 118,45,0（与规则说明句同样式）。只认红色会让这些法术缺词条，
+    // 正文还会被并入上一条法术（实测「魔邓肯裂解术」混入 4 条外神法术正文、且 1.65 起就如此）。
+    const headIdx = [];
     for (let i = 0; i < flow.length; i++) {
-      if (!(flow[i].type === 'h3' && flow[i].red)) continue;
+      if (flow[i].type === 'h3' && (flow[i].red || isBrownSpellHead(flow, i))) headIdx.push(i);
+    }
+    for (let hi = 0; hi < headIdx.length; hi++) {
+      const i = headIdx[hi];
+      const end = hi + 1 < headIdx.length ? headIdx[hi + 1] : flow.length;
       // 1.64 起该页有条目把「英文名 / 环位学派」并进了红色标题段（如
       // 「炎缚徽记Flamebound Symbol\n二环 变化」）⇒ 标题按行拆：首行=名字（剥尾部英文），
       // 其余行里纯英文行丢弃、剩下的当作「N环 学派」行参与解析（2026-10-28 修复）。
       const headLines = String(flow[i].text).split('\n').map(s => s.trim()).filter(Boolean);
-      const name = (headLines[0] || '').replace(/\s*[A-Za-z][A-Za-z\s'’]*$/, '').trim();
+      const name = cleanSpellName(headLines[0] || '');
       const inlineHead = headLines
         .slice(1)
         .filter(l => !/^[A-Za-z][A-Za-z\s'’]*$/.test(l))
         .join('\n');
       if (!name || spells.some(s => s.name === name)) continue; // 详述页已有则跳过
       let text = inlineHead;
-      for (let j = i + 1; j < flow.length; j++) {
-        if (flow[j].type === 'h3' && flow[j].red) break;
-        if (flow[j].type === 'p' && !/^\/\//.test(flow[j].text)) {
-          text += (text ? '\n' : '') + flow[j].text;
+      for (let j = i + 1; j < end; j++) {
+        const y = flow[j];
+        if (y.type === 'p') {
+          if (!/^\/\//.test(y.text)) text += (text ? '\n' : '') + y.text;
+        } else if (y.type === 'h3') {
+          if (!/^\/\//.test(y.text)) text += (text ? '\n' : '') + y.text; // 加粗打头的选项段（parsePage 判为 h3），同上不丢
+        } else if (y.type === 'table' && y.rows && y.rows.length) {
+          text += (text ? '\n' : '') + tableToLines(y.rows);
         }
       }
       // 环位/学派/仪式/施法时间：与详述页同一套解析（含 1.64 并段保护）
@@ -938,12 +1000,17 @@ function parseClassSpells() {
     const jobs = {};
     let cur = null;
     if (/其它职业|反派专用法术/.test(e.name)) {
-      // 特殊页：红 h3 = 法术名；"X环 学派"行 → 环位；"职业：xxx"行 → 可学职业
+      // 特殊页：红 h3 = 法术名（另有 9 条 1.65 起用棕色标题的法术，按结构判据识别）；"X环 学派"行 → 环位；"职业：xxx"行 → 可学职业
       const specialName = e.name.replace(/\.htm$/i, '') === '其它职业' ? '非职业法术' : '反派专用法术';
+      const headSet = new Set();
+      for (let i = 0; i < flow.length; i++) {
+        if (flow[i].type === 'h3' && (flow[i].red || isBrownSpellHead(flow, i))) headSet.add(i);
+      }
       let spellName = null;
-      for (const x of flow) {
-        if (x.type === 'h3' && x.red) {
-          spellName = x.text.replace(/\s*[A-Za-z][A-Za-z\s'’]*$/, '').trim();
+      for (let i = 0; i < flow.length; i++) {
+        const x = flow[i];
+        if (headSet.has(i)) {
+          spellName = cleanSpellName(String(x.text).split('\n')[0]);
           continue;
         }
         if (x.type === 'p' && spellName) {
@@ -1039,19 +1106,46 @@ function parseManeuvers() {
       return true;
     };
     let inDetail = false;
+    let inSupplement = false; // 「XXX流补充战技」小节：h2 下 h3 = 战技名，但不在上方表格清单里
     let cur = null;
     const flush = () => {
       if (!cur || !cur.name) { cur = null; return; }
       let hit = out.find(m => m.name === cur.name && m.style === style);
       if (!hit) hit = out.find(m => m.style === style && !m.text && similarName(m.name, cur.name));
       if (hit) { hit.name = cur.name; hit.text = cur.text; }
-      else out.push({ name: cur.name, style, type: '', level: '', text: cur.text, url });
+      else {
+        // 1.66 起新增的「补充战技」（必须选择特定专长才能习得）：表格里没有，级别/类型
+        // 从正文首行「开山流·低级·强化技」反推（1.65 的摘星流补充战技此前被误收为专长/丢弃）。
+        const head = String(cur.text).split('\n')[0] || '';
+        // 源文错字「超极」→「超级」（1.66 摘星流补充战技「苦夜叉」首行如此）
+        const headNorm = head.replace('超极', '超级');
+        const tm = /(?:·|\s)(低级|中级|高级|超级)[·・](打击技|强化技|应对技)/.exec(headNorm)
+          || /(低级|中级|高级|超级)[·・](打击技|强化技|应对技)/.exec(headNorm);
+        const kind = /(打击技|强化技|应对技)/.exec(headNorm);
+        out.push({
+          name: cur.name, style,
+          type: tm ? tm[2] : (kind ? kind[1] : ''),
+          level: tm ? tm[1] : '',
+          text: cur.text, url,
+        });
+      }
       cur = null;
     };
     for (const x of flow) {
-      if (x.type === 'h2' && /战技$/.test(x.text)) { flush(); inDetail = true; continue; }
-      if (inDetail && x.type === 'h2') { flush(); inDetail = false; continue; }
+      if (x.type === 'h2' && /战技$/.test(x.text)) {
+        flush();
+        inDetail = true;
+        inSupplement = /补充战技$/.test(x.text);
+        continue;
+      }
+      if (inDetail && x.type === 'h2') { flush(); inDetail = false; inSupplement = false; continue; }
       if (inDetail && x.type === 'h3') {
+        if (inSupplement) {
+          // 补充战技小节里：红色 h3 = 战技名；普通加粗 h3 是描述里的项目符号子标题
+          if (x.red) { flush(); cur = { name: x.text, text: '' }; }
+          else if (cur) cur.text += (cur.text ? '\n' : '') + x.text;
+          continue;
+        }
         const isTableName = tableNames.has(x.text) ||
           [...tableNames].some(n => similarName(n, x.text));
         if (isTableName) { flush(); cur = { name: x.text, text: '' }; }
@@ -1367,14 +1461,19 @@ function parseMonsterType(typeLine) {
 /** stat 区 → 结构化字段 + 属性行 + 未识别行（如「使用“大法师”的数据…」） */
 function parseMonsterStatBlock(statLines) {
   const out = {};
+  // 1.66 源页出现「行内标签粘连」：耶诺古的 stat block 把速度并进生命值行
+  // （`生命值：696（48d12+384）速度：95尺`），只按整行匹配会得到 hp 混入「速度：…」且 speed 丢失。
+  // 这里先按已知标签的冒号边界把一行拆回多条，再走原来的逐行字段匹配。
+  const INLINE_LABEL_SPLIT = /(?=(?:AC|护甲等级|防御等级|HP|最大HP|生命值|速度|豁免|技能|伤害免疫|伤害抗性|伤害易伤|伤害吸收|状态免疫|状态抗性|感官|语言|熟练加值|挑战等级|先攻)\s*[：:])/;
+  const lines = statLines.flatMap((l) => l.split(INLINE_LABEL_SPLIT).map((s) => s.trim()).filter(Boolean));
   for (const [key, re] of MONSTER_FIELD_RES) {
-    for (const l of statLines) {
+    for (const l of lines) {
       const m = re.exec(l);
       if (m && m[1].trim()) { out[key] = m[1].trim(); break; }
     }
   }
   // 五属性行可能一行/多行、带不带冒号、含「—」「∞」「见表格」等非数值
-  const attrLines = statLines.filter(l => new RegExp('^(?:' + MONSTER_ATTR_NAMES.join('|') + ')\\s*[：:]?\\s*').test(l));
+  const attrLines = lines.filter(l => new RegExp('^(?:' + MONSTER_ATTR_NAMES.join('|') + ')\\s*[：:]?\\s*').test(l));
   const attrText = attrLines.join('');
   const abilities = [];
   for (const name of MONSTER_ATTR_NAMES) {
@@ -1396,7 +1495,7 @@ function parseMonsterStatBlock(statLines) {
   // 未识别的 stat 区行（NPC 变体「使用XX的数据」等，详情页需要原样展示，不能静默丢）。
   // 少数条目漏了「语言：」标签（如舞翼索尔兽正文只有「理解通用语，但不会说」），按内容归位。
   const extra = [];
-  for (const l of statLines) {
+  for (const l of lines) {
     if (attrLines.includes(l)) continue;
     if (MONSTER_FIELD_RES.some(([, re]) => re.test(l))) continue;
     if (!out.languages && /(语|不会说|心灵感应|心灵链接)/.test(l)) { out.languages = l; continue; }
@@ -1849,7 +1948,7 @@ function attachAnchors() {
       const html = getHtml(url);
       let res;
       try {
-        res = locateAnchors(html, need.map(e => e.name), catKey);
+        res = locateAnchors(html, need.map(e => e.name), catKey, undefined, styleFor(catKey, url));
       } catch (err) {
         console.warn(`[parse-card-data] 锚点定位异常 ${url}: ${err.message}`);
         continue;

@@ -26,6 +26,7 @@ incoming/
 5z_build/_dump-*
 5z_build/_recon-*
 5z_build/_*.txt
+5z_build/_*.json
 5z_build/_*.log
 5z_build/_shots/
 5z_build/feedback-bridge/_test-*.mjs

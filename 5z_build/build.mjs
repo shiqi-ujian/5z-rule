@@ -438,8 +438,11 @@ function processHtml(html, siteRel, page) {
     '<meta charset="utf-8">');
   out = out.replace(/charset\s*=\s*["']?gb2312["']?/i, 'charset=utf-8')
     .replace(/charset\s*=\s*["']?gbk["']?/i, 'charset=utf-8');
-  // 清理 Word 导出的 File-List 残留（指向未复制的 filelist.xml）
-  out = out.replace(/<link[^>]*rel\s*=\s*File-List[^>]*>/gi, '');
+  // 清理 Word 导出的 File-List / themeData / colorSchemeMapping 残留
+  // （指向未复制的 filelist.xml / colorschememapping.xml / themedata.thmx Word 辅助文件）。
+  // ⚠️ 必须兼容带引号写法：1.65 源页是 rel=File-List（652 处无引号），1.66 有 48 页被
+  //    Word 重存为 rel="File-List"，旧的「无引号」正则会漏掉它们，导致 check-links 报 49 条坏链。
+  out = out.replace(/<link\b[^>]*\brel\s*=\s*["']?(?:File-List|themeData|colorSchemeMapping)["']?[^>]*>/gi, '');
   // 注入高亮定位脚本（接收壳的 postMessage，滚动到首个命中词并高亮）+ 互链落点闪烁
   out = out.replace(/<\/body>/i, (m) => HL_SCRIPT + '\n' + WZ_FLASH_SCRIPT + '\n' + m);
   return out;

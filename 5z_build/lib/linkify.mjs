@@ -6,7 +6,7 @@
 // 规则：最长匹配优先；每页每个词条只链首次；≥3 字；跳过标题锚点区/已有链接/排除页。
 // ============================================================
 import { canonName, scanBlocks, applyEdits, relHref, escAttr } from './html-scan.mjs';
-import { CATEGORY_STYLE, locateAnchors } from './anchorize.mjs';
+import { CATEGORY_STYLE, locateAnchors, styleFor } from './anchorize.mjs';
 
 export const DEFAULT_CONFIG = {
   categories: { spells: true, maneuvers: true, programs: true, feats: true, magicItems: false, monsters: false },
@@ -202,7 +202,7 @@ export function createContentTransformer({ cardData, config = DEFAULT_CONFIG, lo
         byCat.get(a.catKey).push(a);
       }
       for (const [catKey, list] of byCat) {
-        const { found } = locateAnchors(html, list.map(a => a.name), catKey, blocks);
+        const { found } = locateAnchors(html, list.map(a => a.name), catKey, blocks, styleFor(catKey, pageUrl));
         const usedIds = new Set();
         for (let i = 0; i < list.length; i++) {
           const hit = found[i];

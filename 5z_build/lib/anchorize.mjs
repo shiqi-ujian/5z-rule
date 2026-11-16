@@ -28,6 +28,20 @@ export function makeAnchorId(canon, used) {
   return id;
 }
 
+// 「其它职业 / 反派专用法术」两个特殊页里，个别法术标题用棕色 118,45,0 而非红色 128,0,0
+// （1.65/1.66 的「犹格-索托斯/苏/魔法少女变身」系列共 9 条）。这两页的法术标题定位口径放宽。
+const SPECIAL_SPELL_PAGE_RE = /法术\/职业法术列表\/(?:其它职业|反派专用法术)\.htm$/;
+const RELAXED_SPELL_STYLE = {
+  label: '法术',
+  priority: 100,
+  heading: (c) => c.bold && (c.color === '128,0,0' || c.color === '118,45,0'),
+};
+/** 取某页某类别的标题样式（默认走 CATEGORY_STYLE；特殊页放宽法术口径） */
+export function styleFor(catKey, pageUrl = '') {
+  if (catKey === 'spells' && SPECIAL_SPELL_PAGE_RE.test(String(pageUrl))) return RELAXED_SPELL_STYLE;
+  return CATEGORY_STYLE[catKey];
+}
+
 /**
  * 在一页里定位一组词条的标题位置。
  * @param {string} html 页面 HTML（未提供 preBlocks 时用于扫描）
@@ -36,8 +50,8 @@ export function makeAnchorId(canon, used) {
  * @param {object[]} [preBlocks] 已扫描好的 blocks（同一页多次定位时复用，省一次扫描）
  * @returns {{ found: Array<null|{blockIndex:number,charStart:number,charEnd:number}>, blocks: object[], missing: number[] }}
  */
-export function locateAnchors(html, names, catKey, preBlocks) {
-  const style = CATEGORY_STYLE[catKey];
+export function locateAnchors(html, names, catKey, preBlocks, styleOverride) {
+  const style = styleOverride || CATEGORY_STYLE[catKey];
   const blocks = preBlocks || scanBlocks(html);
   // 每个名字的候选出现位置（文档顺序）：[{blockIndex, charStart, charEnd, name}]
   const uniqueNames = [...new Set(names.map(n => canonName(n)).filter(Boolean))];

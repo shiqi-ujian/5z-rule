@@ -1,14 +1,21 @@
 {
-  "generatedAt": "2026-11-15T13:00:18.533Z",
+  "generatedAt": "2026-11-16T13:08:08.108Z",
   "source": "git-history",
   "repo": "shiqi-ujian/5z-rule",
   "versions": [
     {
+      "version": "1.65",
+      "label": "5z 规则 1.65 版",
+      "commit": "185750f9232fada1667f88f23ee249bb42b88a9c",
+      "date": "2026-11-05",
+      "pages": 671
+    },
+    {
       "version": "1.64",
       "label": "5z 规则 1.64 版",
-      "commit": "57116aab75c8a3facb7fccac170d4a166564e3fd",
+      "commit": "b273a9a79418ccf55f720daaf8583da0162b8533",
       "date": "2026-10-28",
-      "pages": 671
+      "pages": 673
     },
     {
       "version": "1.63",
