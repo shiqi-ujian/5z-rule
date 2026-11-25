@@ -3214,41 +3214,65 @@ function miById(id) {
 // 说明规则书升版导致物品 id 位移，回退按名称重新定位（防止旧存档静默指向别的物品）。
 function miOf(x) {
   if (!x) return null;
+  if (x.removed) return removedItem(x);
   const byId = miById(x.id);
   if (byId && (!x.name || byId.name === x.name)) return byId;
   if (x.name) {
     const byName = magicItemsAll().find((m) => m.name === x.name) || (DATA.magicItems || []).find((m) => m.name === x.name);
     if (byName) return byName;
+    // 规则书已不收录该物品（1.67 删掉/移出魔法物品 77 条）：宁可显示原名并标注，
+    // 也不能退回 byId —— 那个 id 现在是同页另一件物品，会静默张冠李戴。
+    return removedItem(x);
   }
   return byId;
 }
+// 「规则书已不收录」的占位条目（字段与正常词条同形，价格/同调/正文留空）
+function removedItem(x) {
+  return {
+    id: x.id || '', name: x.name || '（未收录物品）', sub: '当前规则书未收录', category: '', attr: '',
+    price: '', pmin: null, attune: false, text: '', removed: true,
+  };
+}
 /* 规则书升版兼容：魔法物品 id 形如「页.htm#序号」，升版在物品页内插删条目会让后续条目 id 位移
- * （1.66 实测 263/1564 条 id 变化），旧存档只按 id 精确匹配会静默指向别的物品。
- * 构建把 5z_build/mi-id-migrations.json 以 window.__MI_ID_MIGRATIONS__ 注入，
- * 结构 { "<旧规则版本>": { to: "<新版本>", ids: { 旧id: 新id } } }，按存档 rulesVersion 逐级链式套用。 */
+ * （1.66 实测 263/1564 条；1.67 因删/移动 84 件物品，位移 792/1571 条），旧存档只按 id 精确匹配
+ * 会静默指向别的物品。构建把 5z_build/mi-id-migrations.json / mi-renames.json 以
+ * window.__MI_ID_MIGRATIONS__ / window.__MI_RENAMES__ 注入，
+ * 结构 { "<旧规则版本>": { to: "<新版本>", ids: {旧id: 新id} } }、{ ..., names: {旧名: 新名} }，
+ * 按存档 rulesVersion 逐级链式套用（1.65 → 1.66 → 1.67）。 */
 function migrateEquipmentIds(savedRulesVersion) {
   const table = (typeof window !== 'undefined' && window.__MI_ID_MIGRATIONS__) || {};
+  const renameTable = (typeof window !== 'undefined' && window.__MI_RENAMES__) || {};
   let v = String(savedRulesVersion || '');
   let migrated = 0;
   const seen = new Set();
-  while (table[v] && !seen.has(v)) {
+  while ((table[v] || renameTable[v]) && !seen.has(v)) {
     seen.add(v);
-    const step = table[v];
+    const step = table[v] || {};
+    const rstep = renameTable[v] || {};
     for (const x of (state.char.equipment || [])) {
-      const to = x && x.id && step.ids && step.ids[x.id];
+      if (!x) continue;
+      const to = x.id && step.ids && step.ids[x.id];
       if (to) { x.id = to; migrated++; }
+      const toName = x.name && rstep.names && rstep.names[x.name];
+      if (toName) x.name = toName;
     }
-    v = String(step.to || '');
+    const next = String(step.to || rstep.to || '');
+    if (!next || next === v) break;
+    v = next;
   }
-  // 名称校正/回填：老存档没有 name → 按当前数据补上；有 name 但与当前 id 解析结果不符 → 按名称重新定位。
+  // 名称校正/回填：老存档没有 name → 按当前数据补上；有 name 但与当前 id 解析结果不符
+  // → 先按名称重新定位；名称也找不到 = 该物品已被规则书移除，打 removed 标记（不再指错物品）。
   for (const x of (state.char.equipment || [])) {
     if (!x || !x.id) continue;
     const it = miById(x.id);
     if (x.name && (!it || it.name !== x.name)) {
-      const byName = magicItemsAll().find((m) => m.name === x.name);
-      if (byName) { x.id = byName.id; continue; }
+      const byName = magicItemsAll().find((m) => m.name === x.name) || (DATA.magicItems || []).find((m) => m.name === x.name);
+      if (byName) { x.id = byName.id; delete x.removed; continue; }
+      x.removed = true;
+      continue;
     }
     if (!x.name && it) x.name = it.name;
+    if (x.removed) delete x.removed;
   }
   return migrated;
 }
@@ -3426,8 +3450,9 @@ function renderShop() {
       const isAttune = !!(it && it.attune);
       if (it && it.plusBase) plusBaseCnt++;
       if (isAttune) attuned++;
-      if (p != null) { total += p; rows.push({ id: x.id, name: it ? it.name : x.id, p, plusBase: !!(it && it.plusBase), attune: isAttune }); }
-      else { unpriced++; rows.push({ id: x.id, name: it ? it.name : x.id, p: null, plusBase: !!(it && it.plusBase), attune: isAttune }); }
+      const nm = it ? (it.removed ? it.name + '（未收录）' : it.name) : x.id;
+      if (p != null) { total += p; rows.push({ id: x.id, name: nm, p, plusBase: !!(it && it.plusBase), attune: isAttune }); }
+      else { unpriced++; rows.push({ id: x.id, name: nm, p: null, plusBase: !!(it && it.plusBase), attune: isAttune }); }
     }
     const budget = c.budget != null && c.budget !== '' ? Math.max(0, parseInt(c.budget, 10) || 0) : null;
     const over = budget != null && total > budget;
@@ -3688,7 +3713,7 @@ function renderSheet() {
       const it = miOf(x);
       const p = miPrice(it);
       if (p != null) total += p; else unpriced++;
-      return `<tr><td><b>${esc(it ? it.name : x.id)}</b></td><td>${it ? esc(it.sub || '') : ''}</td><td>${p != null ? p + 'gp' : '价格未定'}</td>${it && it.attune ? '<td>需同调</td>' : '<td>—</td>'}</tr>`;
+      return `<tr><td><b>${esc(it ? it.name : x.id)}</b>${it && it.removed ? ' <span style="color:var(--bad)">（未收录）</span>' : ''}</td><td>${it ? esc(it.sub || '') : ''}</td><td>${p != null ? p + 'gp' : '价格未定'}</td>${it && it.attune ? '<td>需同调</td>' : '<td>—</td>'}</tr>`;
     }).join('');
     const budget = c.budget != null && c.budget !== '' ? Math.max(0, parseInt(c.budget, 10) || 0) : null;
     const over = budget != null && total > budget;
@@ -4290,7 +4315,7 @@ function buildSheetExtras() {
       const it = miOf(x);
       const p = miPrice(it);
       if (p != null) total += p; else unpriced++;
-      return `${it ? it.name : x.id}（${it ? it.sub || '' : ''}）${p != null ? p + 'gp' : '价格未定'}`;
+      return `${it ? it.name : x.id}（${it ? it.sub || '' : ''}）${p != null ? p + 'gp' : '价格未定'}${it && it.removed ? ' [未收录]' : ''}`;
     });
     s.set(rr, 1, '装备（魔法物品）', SX.label);
     s.set(rr, 2, lines.join('；'), SX.text); s.merge(rr, 2, 2);
@@ -5345,6 +5370,7 @@ async function boot() {
   window.__CAR_REFRESH__ = () => refreshChrome();
   // 魔法物品（含多价位展开变体）——回归脚本核对档位价格用
   window.__CAR_MAGIC_ITEMS__ = () => magicItemsAll();
+  window.__CAR_ITEM_OF__ = (x) => miOf(x);
   // 专长先决条件判定——回归脚本核对「或/与」逻辑用（反馈 4498-c）
   window.__CAR_FEATPREREQ__ = (name) => {
     const f = DATA.feats.find((x) => x.name === name);

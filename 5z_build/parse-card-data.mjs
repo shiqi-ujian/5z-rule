@@ -1814,7 +1814,15 @@ const domainSpellResult = extractClericDomainSpells(classes);
     }
   }
   if (variantCount !== 7) errs.push(`变体职业数 ${variantCount} ≠ 7`);
-  if (subclassCount !== 190) errs.push(`子职条目数 ${subclassCount} ≠ 190（骰子侧契约）`);
+  // 1.67 官方变更（基础/版本更新.htm）删除 3 个子职：狂战士（奥法道途）、召唤师（灵约师）、游侠（龙兽守卫）
+  // ⇒ 190 → 187。下面先断言「该删的确实没了」，再用总数兜住「不该删的别少」。
+  if (subclassCount !== 187) errs.push(`子职条目数 ${subclassCount} ≠ 187（1.67 基线，骰子侧契约）`);
+  for (const [clsName, subName] of [['狂战士', '奥法道途'], ['召唤师', '灵约师'], ['游侠', '龙兽守卫']]) {
+    const cls = classes.find(c => c.name === clsName);
+    if (cls && (cls.subclasses || []).some(s => s.name === subName)) {
+      errs.push(`1.67 已删除的子职仍在数据里：${clsName}/${subName}`);
+    }
+  }
   const ownCount = (variantName) => classes.reduce((n, c) =>
     n + (c.subclasses || []).filter((s) => s.kind === 'variant-sub' && s.owner === variantName).length, 0);
   if (ownCount('恶武士（圣武士变体）') !== 5) errs.push(`恶武士专属子职 ${ownCount('恶武士（圣武士变体）')} ≠ 5`);
@@ -1824,7 +1832,7 @@ const domainSpellResult = extractClericDomainSpells(classes);
   if (!灵契师 || 灵契师.subclassMode !== 'none') errs.push('灵契师 subclassMode 应为 none');
   const 狂战士Base = classes.find((c) => c.id === '狂战士');
   const 狂战士普通子职 = ((狂战士Base || {}).subclasses || []).filter((s) => s.kind === 'subclass').length;
-  if (狂战士普通子职 !== 9) errs.push(`基础狂战士普通子职 ${狂战士普通子职} ≠ 9`);
+  if (狂战士普通子职 !== 8) errs.push(`基础狂战士普通子职 ${狂战士普通子职} ≠ 8（1.67 删除奥法道途）`);
   if (attachedSubFeatures !== subclassFeatures.length) {
     errs.push(`子职特性挂接数 ${attachedSubFeatures} ≠ 子职特性总数 ${subclassFeatures.length}`);
   }

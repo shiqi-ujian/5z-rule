@@ -23,6 +23,13 @@ const HHC = path.join(SRC, hhcFiles[0]);
 const VERSION = /(\d+(?:\.\d+)+)/.exec(hhcFiles[0])?.[1] || '';
 const GB18030 = new TextDecoder('gb18030'); // 参考 5echm_web 项目：gb18030 兜底解码，覆盖更全的中文编码
 
+// 输出目录每次全量重建：先清空 5z_web。
+// 起因（1.67）：源 CHM 删了 5 个页面（狗头人/灵约师牵绊/龙兽守卫/奥法/奇物（交通用品）），
+// 而 build 只写不清、sync-web 又按 .site-manifest.json「上轮写过、本轮不存在」才删 ⇒
+// 已删页面会永久留在站点上（只是从目录树里消失）。清空后清单自然收缩，发布源随之删除。
+fs.rmSync(OUT, { recursive: true, force: true });
+fs.mkdirSync(OUT, { recursive: true });
+
 const warnings = [];
 const log = (...a) => console.log(...a);
 
@@ -484,6 +491,34 @@ for (const [siteRel, html] of aggPages) {
 }
 log(`正文页: ${htmCount} | 注入导航: ${injected} | 附件/图片已复制`);
 
+// ---------- 4c. 附件补图 overlay：CHM 丢了、但我们还留着的图片 ----------
+// 1.67 的 怪物/元素生物/元素（CR0-7）.htm 仍引用「燃烧之墙蔓延示意图」PNG，但 CHM 自 1.66 起
+// 就没收录该文件；此前靠发布源里的历史残留文件「看起来正常」，清空 5z_web 后暴露为坏图。
+// 约定：5z_build/overlay/<站点相对路径> 放补丁文件，**只补目标缺失的**，绝不覆盖 CHM 自带的新文件。
+{
+  const OV = path.resolve('5z_build/overlay');
+  if (fs.existsSync(OV)) {
+    let added = 0;
+    const files = [];
+    (function walkOv(dir, rel) {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        const r = rel ? rel + '/' + e.name : e.name;
+        if (e.isDirectory()) walkOv(full, r);
+        else files.push([full, r]);
+      }
+    })(OV, '');
+    for (const [full, rel] of files) {
+      const dest = path.join(OUT, rel.split('/').join(path.sep));
+      if (fs.existsSync(dest)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(full, dest);
+      added++;
+    }
+    if (added) log(`[build] overlay 补回 CHM 缺失附件 ${added} 个`);
+  }
+}
+
 // ---------- 4b-2. 清理指向「已删除词条」的悬空 #kw- 链接 ----------
 // CHM 源本身会残留旧链接：1.65 删除了约 30 个法术（舞光术/援助术/防护毒素/物质重塑/授予技能…），
 // 但 法术/职业法术列表/奇械师机关术.htm 仍链接到这些词条。锚点已不可能存在，
@@ -679,6 +714,12 @@ for (const f of ['site.css', 'app.js', 'body.css', 'favicon.svg', 'car.js', 'car
     fs.appendFileSync(path.join(OUT, 'assets', 'card-data.js'),
       'window.__MI_ID_MIGRATIONS__ = ' + migr + ';\n', 'utf8');
   } catch (e) { /* 无迁移表（首次建站/无升版）时跳过 */ }
+  // 改名表（旧名 → 新名）：规则书改名/清理英文别称时，旧存档按名回退也能找回同一件物品
+  try {
+    const ren = fs.readFileSync(new URL('./mi-renames.json', import.meta.url), 'utf8').trim();
+    fs.appendFileSync(path.join(OUT, 'assets', 'card-data.js'),
+      'window.__MI_RENAMES__ = ' + ren + ';\n', 'utf8');
+  } catch (e) { /* 无改名表时跳过 */ }
 
   // 怪物词典数据单独成文件：card-data.js 会被车卡器（car.html）加载，4.6MB 已不小；
   // 679 只怪的结构化数据约 1.4MB，只在词典页（dict.html）加载，避免拖慢车卡器。
