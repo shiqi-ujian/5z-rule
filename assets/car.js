@@ -3234,11 +3234,11 @@ function removedItem(x) {
   };
 }
 /* 规则书升版兼容：魔法物品 id 形如「页.htm#序号」，升版在物品页内插删条目会让后续条目 id 位移
- * （1.66 实测 263/1564 条；1.67 因删/移动 84 件物品，位移 792/1571 条），旧存档只按 id 精确匹配
+ * （1.66 实测 263/1564 条；1.67 因删/移动 84 件物品，位移 792/1571 条；1.68 位移 385/1495 条），旧存档只按 id 精确匹配
  * 会静默指向别的物品。构建把 5z_build/mi-id-migrations.json / mi-renames.json 以
  * window.__MI_ID_MIGRATIONS__ / window.__MI_RENAMES__ 注入，
  * 结构 { "<旧规则版本>": { to: "<新版本>", ids: {旧id: 新id} } }、{ ..., names: {旧名: 新名} }，
- * 按存档 rulesVersion 逐级链式套用（1.65 → 1.66 → 1.67）。 */
+ * 按存档 rulesVersion 逐级链式套用（1.65 → 1.66 → 1.67 → 1.68）。 */
 function migrateEquipmentIds(savedRulesVersion) {
   const table = (typeof window !== 'undefined' && window.__MI_ID_MIGRATIONS__) || {};
   const renameTable = (typeof window !== 'undefined' && window.__MI_RENAMES__) || {};

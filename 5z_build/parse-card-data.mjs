@@ -6,7 +6,7 @@
 // ============================================================
 import fs from 'node:fs';
 import path from 'node:path';
-import { canonName } from './lib/html-scan.mjs';
+import { canonName, parseCssColor } from './lib/html-scan.mjs';
 import { locateAnchors, makeAnchorId, styleFor } from './lib/anchorize.mjs';
 
 const SRC = path.resolve('5z_src');
@@ -79,11 +79,27 @@ function parsePage(html) {
     const styleSrc = stripEmptyTags(inner);
     // 判断字号/加粗/颜色
     let size = 12;
-    const sm = /font-size:(\d+(?:\.\d+)?)\.0000pt/i.exec(styleSrc);
+    // 1.68：德鲁伊/石猴/独特法术与战技/赛博格协议等页由另一种导出器重存，字号写成 `14.0pt`（不是 Word 的
+    // `14.0000pt`），颜色写成 `maroon`/`#762D00`，加粗只写 <b> 标签。三种写法都必须认，否则整页标题退化成正文。
+    const sm = /font-size:\s*(\d+(?:\.\d+)?)(?:\.0000)?pt/i.exec(styleSrc);
     if (sm) size = parseFloat(sm[1]);
-    const bold = /font-weight:\s*bold/i.test(styleSrc);
-    const color118 = /color:rgb\(118,45,0\)/i.test(styleSrc);
-    const red = /color:rgb\(128,0,0\)/i.test(styleSrc);
+    let bold = /font-weight:\s*(?:bold|[6-9]00)/i.test(styleSrc);
+    if (!bold) {
+      // 整段都在 <b>/<strong> 内（且没有内联 font-weight）＝该段加粗；只包装一部分（如「高难度：」引导词）不算。
+      let rest = inner.replace(/<b\b[^>]*>[\s\S]*?<\/b>/gi, '').replace(/<strong\b[^>]*>[\s\S]*?<\/strong>/gi, '');
+      rest = rest.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').trim();
+      bold = rest === '' && /<(?:b|strong)\b/i.test(inner);
+    }
+    // 章节标题可能直接写成 <h4><span style='font-size:16.0pt;color:maroon'>职业特性</span></h4>：
+    // 没有内联 bold，靠 h 标签默认加粗渲染。显式 font-weight:normal 的 h4 正文段不算加粗。
+    if (/^<h[1-6]\b/i.test(tag) && !/font-weight:\s*normal/i.test(styleSrc)) bold = true;
+    const colorVals = [];
+    for (const cm of styleSrc.matchAll(/color:\s*([^;'"]+)/gi)) {
+      const c = parseCssColor(cm[1]);
+      if (c) colorVals.push(c);
+    }
+    const color118 = colorVals.includes('118,45,0');
+    const red = colorVals.includes('128,0,0');
     const text = cleanText(inner);
     if (!text) continue;
     let type = 'p';
@@ -1815,12 +1831,19 @@ const domainSpellResult = extractClericDomainSpells(classes);
   }
   if (variantCount !== 7) errs.push(`变体职业数 ${variantCount} ≠ 7`);
   // 1.67 官方变更（基础/版本更新.htm）删除 3 个子职：狂战士（奥法道途）、召唤师（灵约师）、游侠（龙兽守卫）
-  // ⇒ 190 → 187。下面先断言「该删的确实没了」，再用总数兜住「不该删的别少」。
-  if (subclassCount !== 187) errs.push(`子职条目数 ${subclassCount} ≠ 187（1.67 基线，骰子侧契约）`);
+  // ⇒ 190 → 187。1.68 新增召唤师子职「尸骸驾驶员牵绊」⇒ 188。下面先断言「该删的确实没了」、
+  // 「新增的确实在」，再用总数兜住「不该删的别少」。
+  if (subclassCount !== 188) errs.push(`子职条目数 ${subclassCount} ≠ 188（1.68 基线，骰子侧契约）`);
   for (const [clsName, subName] of [['狂战士', '奥法道途'], ['召唤师', '灵约师'], ['游侠', '龙兽守卫']]) {
     const cls = classes.find(c => c.name === clsName);
     if (cls && (cls.subclasses || []).some(s => s.name === subName)) {
       errs.push(`1.67 已删除的子职仍在数据里：${clsName}/${subName}`);
+    }
+  }
+  {
+    const summoner = classes.find(c => c.name === '召唤师');
+    if (!summoner || !(summoner.subclasses || []).some(s => s.name === '尸骸驾驶员牵绊')) {
+      errs.push('1.68 新增的子职缺失：召唤师/尸骸驾驶员牵绊');
     }
   }
   const ownCount = (variantName) => classes.reduce((n, c) =>

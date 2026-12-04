@@ -42,6 +42,32 @@ const PROTECTED_RE = /<(script|style|head|xml)\b[^>]*>[\s\S]*?<\/\1>/gi;
 const BLOCK_RE = /<p\b([^>]*)>([\s\S]*?)<\/p>|<h([1-6])\b([^>]*)>([\s\S]*?)<\/h\3>/gi;
 const TAG_RE = /<[^>]*>|[^<]+/g;
 
+// CSS 颜色名（只收录规则书可能用到的；1.68 的另一种 Word 导出器把深红写成 maroon）
+const NAMED_COLORS = {
+  black: '0,0,0', white: '255,255,255', red: '255,0,0', maroon: '128,0,0', brown: '165,42,42',
+  blue: '0,0,255', navy: '0,0,128', green: '0,128,0', lime: '0,255,0', purple: '128,0,128',
+  olive: '128,128,0', teal: '0,128,128', aqua: '0,255,255', fuchsia: '255,0,255', magenta: '255,0,255',
+  gray: '128,128,128', grey: '128,128,128', silver: '192,192,192', orange: '255,165,0', yellow: '255,255,0',
+};
+
+/**
+ * CSS 颜色值 → 'r,g,b'（用于标题样式判定）。支持 rgb()/rgba()/十六进制/常见颜色名。
+ * 1.68 起源页混用 `rgb(128,0,0)`、`maroon`、`#762D00` 三种写法，必须归一，
+ * 否则同一类标题在不同页会被判成不同样式（整类词条静默丢失）。
+ */
+export function parseCssColor(v) {
+  const s = String(v || '').trim().toLowerCase();
+  if (!s) return null;
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(s);
+  if (rgb) return `${+rgb[1]},${+rgb[2]},${+rgb[3]}`;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(s);
+  if (hex) {
+    const h = hex[1].length === 3 ? hex[1].split('').map((c) => c + c).join('') : hex[1];
+    return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)).join(',');
+  }
+  return NAMED_COLORS[s] || null;
+}
+
 function styleFromTag(tag, attrs, parent) {
   let bold = parent.bold, size = parent.size, color = parent.color;
   if (tag === 'b' || tag === 'strong') bold = true;
@@ -51,8 +77,11 @@ function styleFromTag(tag, attrs, parent) {
     if (/(?<![-\w])font-weight\s*:\s*(?:bold|[6-9]00)/i.test(st)) bold = true;
     const fm = /font-size\s*:\s*(\d+(?:\.\d+)?)\s*(?:\.0000)?pt/i.exec(st);
     if (fm) size = parseFloat(fm[1]);
-    const cm = /color\s*:\s*rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i.exec(st);
-    if (cm) color = `${cm[1]},${cm[2]},${cm[3]}`;
+    const cm = /color\s*:\s*([^;"']+)/i.exec(st);
+    if (cm) {
+      const c = parseCssColor(cm[1]);
+      if (c) color = c;
+    }
   }
   return { tag, bold, size, color };
 }
@@ -108,7 +137,9 @@ export function scanBlocks(html) {
     if (inProtected(m.index, blockEnd)) continue;
     const tag = isP ? 'p' : 'h' + m[3];
     const chars = [];
-    const stack = [{ tag: 'root', bold: false, size: 12, color: '' }];
+    // 1.68：德鲁伊页的章节标题是 <h4><span style='font-size:16.0pt;color:maroon'>职业特性</span></h4>，
+    // 没有内联 bold，靠 h 标签默认加粗。与 parse-card-data 的 parsePage 同口径（显式 normal 由 span 覆盖）。
+    const stack = [{ tag: 'root', bold: !isP, size: 12, color: '' }];
     let linkDepth = 0;
     TAG_RE.lastIndex = 0;
     let t;
