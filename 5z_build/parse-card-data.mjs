@@ -998,6 +998,59 @@ function parseSpells() {
       });
     }
   }
+  // 补充：职业法术速查页（法术/职业法术速查/<职业>速查/<N>环.htm）。
+  // 1.67 起「同步术」从 法术详述/1环.htm 消失，但仍在 灵能师异能 法表与 灵能师速查/灵能师1环.htm
+  // （完整正文也在速查页）。另有 3 条法术只在速查页有全文：敌群环绕 / 重生契约 / 嫌恶_关怀术。
+  // 旧解析只读 法术详述 + 其它职业 + 反派专用，导致这 4 条在法术词典里静默消失。
+  // 这里只补同名未收录的条目：详述页版本优先，不覆盖已有条目。
+  {
+    const speedDir = path.join(SRC, '法术', '职业法术速查');
+    if (fs.existsSync(speedDir)) {
+      const got = new Set(spells.map(s => s.name));
+      for (const cls of fs.readdirSync(speedDir, { withFileTypes: true })) {
+        if (!cls.isDirectory()) continue;
+        const clsDir = path.join(speedDir, cls.name);
+        for (const e of fs.readdirSync(clsDir, { withFileTypes: true })) {
+          if (!/\.htm$/i.test(e.name)) continue;
+          const file = path.join(clsDir, e.name);
+          const flow = parsePage(readText(file));
+          for (let i = 0; i < flow.length; i++) {
+            if (!(flow[i].type === 'h3' && flow[i].red)) continue;
+            const name = cleanSpellName(flow[i].text);
+            if (!name || got.has(name)) continue;
+            let text = '';
+            for (let j = i + 1; j < flow.length; j++) {
+              const y = flow[j];
+              if (y.type === 'h3' && y.red) break;
+              if (y.type === 'p' || y.type === 'h3') {
+                if (!/^\/\//.test(y.text)) text += (text ? '\n' : '') + y.text;
+              } else if (y.type === 'table' && y.rows && y.rows.length) {
+                text += (text ? '\n' : '') + tableToLines(y.rows);
+              }
+            }
+            const headInfo = spellHeadInfo(text);
+            const level = headInfo.isCantrip ? 0 : (headInfo.cnRing ? cnToNum(headInfo.cnRing) : (headInfo.isLegendary ? 10 : 0));
+            const grabS = (re) => {
+              const m = re.exec(text);
+              return m ? m[1].replace(/[。．\s]+$/, '').trim() : '';
+            };
+            const duration = grabS(/持续时间：\s*([^\n]+)/);
+            spells.push({
+              name, level, school: headInfo.school, ritual: headInfo.ritual, text,
+              url: relUrl(file),
+              castTime: headInfo.castTime,
+              range: grabS(/施法距离：\s*([^\n]+)/),
+              target: grabS(/法术目标：\s*([^\n]+)/),
+              components: grabS(/法术成分：\s*([^\n]+)/),
+              duration,
+              focus: /专注/.test(duration) || /需要专注|维持专注/.test(text),
+            });
+            got.add(name);
+          }
+        }
+      }
+    }
+  }
   return spells;
 }
 
@@ -1972,7 +2025,10 @@ function attachAnchors() {
     const misses = [];
     for (const [url, list] of byUrl) {
       for (const e of list) e.anchor = '';
-      if (list.length <= 1) { pageLevel += list.length; continue; }
+      // 法术速查页可能只补 1 条「详述页里没有」的词条（如同步术）：不能按页级词条处理，
+      // 否则 anchor 为空、词典原文和正文互链只能跳到该页页顶。
+      const singleInSpellSpeedPage = catKey === 'spells' && /^法术\/职业法术速查\//.test(url);
+      if (list.length <= 1 && !singleInSpellSpeedPage) { pageLevel += list.length; continue; }
       // 种族专长不参与互链/锚点
       const need = list.filter(e => !(catKey === 'feats' && e.category === '种族专长'));
       if (!need.length) continue;
